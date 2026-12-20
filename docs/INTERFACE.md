@@ -44,6 +44,11 @@ server gone) ends it with exit code 1, and it writes nothing more.
 | `installer` | `<sha256 of a pinned release>` | `homecloud-link written <path>`: ddvk's proxy installer, at most 8 MiB, mode 755; refused with exit 5 where rmfakecloud-proxy-rs is |
 | `code` | eight small letters | `homecloud-link written <path>`: the pairing code, mode 600 |
 | `client-remove` | `rmobsidian/archive-cloud.svg\|rmobsidian/archive-server.svg\|rmpaprika/appload` | `homecloud-link removed <word>` |
+| `tripletap-file` | `<a pinned file of triple-tap> <its sha256>` | `homecloud-link written <path>`: the input, at most 1 MiB, into `/home/root/xovi-tripletap`; its scripts and evtest get mode 755. Refused with exit 5 where xovi-tripletap-rs is |
+| `tripletap` | `v1.1.1` | `homecloud-link tripletap installed yes\|no\|none[ crashed]`: triple-tap's own `enable.sh` under the guard, then Vellum's mount-restore and the interface started again, as `restart` says it. Needs xovi (1) and the five files (1); exit 5 where xovi-tripletap-rs is; 3 when the interface fails by itself. When `enable.sh` fails: its last 5 lines, mount-restore, the start, and exit 1 |
+| `keepawake-file` | `<sha256>` | `homecloud-link written /home/root/.homecloud/rmkeepawake.new`: rmKeepAwake's program, at most 16 MiB, mode 700. Exit 5 on a tablet that is not aarch64 |
+| `keepawake-setup` | `install\|repair\|uninstall` | the program's own output, then `homecloud-link keepawake <word> done` when it exits 0 and a line of it starts `rmkeepawake installed\|repaired\|uninstalled restart=no`; else exit 1 with `homecloud-link: Keep awake's <word> failed: <its last line>`. Exit 1 when `install` has no program sent, 3 when the others find none installed. `install` removes the sent program |
+| `converter-remove` | none | `homecloud-link removed rm-convert`: rm-convert's Convert entry, start hook and program removed, its unit stopped; the documents it kept stay |
 
 ### The read-only actions
 
@@ -115,3 +120,20 @@ Kept as the link's script does them:
   moves the file into it.
 - `client-remove` says `removed` whether or not there was anything to remove.
 - Where a tool of the tablet fails (`mv`, `mkdir`, `rm`), its own BusyBox message comes first, as from the script.
+
+### The tool installs
+
+`tripletap-file` and `keepawake-file` receive their file as the writes do, whole or not at all, with exit code 4 and
+the old file kept otherwise. Neither side checks the room first: on a full disk the part comes out short, its sum
+fails, and the old file stays. `tripletap` stops nothing itself; it puts up the guard and lets triple-tap's own
+`enable.sh` write what it writes in `/etc`, then starts the interface again through the safety core.
+
+Kept as the link's script does them:
+
+- `tripletap` writes `version.txt` before `enable.sh` runs, and leaves it when `enable.sh` fails.
+- `tripletap` cut off while `enable.sh` runs (the link dropped) ends once it is over, with exit code 1 and no line,
+  and does not run mount-restore or start the interface: the script's trap is `exit 1`. The masks are lifted on the
+  way out.
+- `keepawake-setup` prints the program's own output (an empty line when it said nothing) before its last line.
+- `converter-remove` says `removed` whether or not there was anything to remove, and prints what `systemctl` says on
+  its standard output.
