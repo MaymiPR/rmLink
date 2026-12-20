@@ -382,11 +382,18 @@ impl Held {
             format!("- {path}\n")
         };
         use std::io::Write;
-        let _ = std::fs::OpenOptions::new()
+        // the record is what puts the file back: without it the file is not replaced
+        std::fs::OpenOptions::new()
             .append(true)
             .create(true)
             .open(&list)
-            .and_then(|mut f| f.write_all(line.as_bytes()));
+            .and_then(|mut f| f.write_all(line.as_bytes()))
+            .map_err(|_| {
+                Refused::owned(
+                    format!("homecloud-link: {path} could not be kept for putting back, so it was not replaced"),
+                    4,
+                )
+            })?;
         Ok(())
     }
 
