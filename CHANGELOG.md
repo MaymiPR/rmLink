@@ -29,3 +29,6 @@ All notable changes to this project are documented here. The format follows
   byte but for the time of the settings' fresh copy.
 - The equivalence harness: CI runs rmfakecloud-rs's `tablet/link.sh`, at the commit and sha256 `tests/link.sh.pin`
   names, and rmlink side by side under BusyBox and compares each line and exit code.
+- The writes that do not stop the interface: `files-put`, `files-mkdir`, `files-rename`, `files-delete`, `patch`,
+  `client-file`, `installer`, `code` and `client-remove`, each with the link script's lines, exit codes, size caps,
+  sha256 and path checks, and harness cases that also compare what each leaves on disk.
