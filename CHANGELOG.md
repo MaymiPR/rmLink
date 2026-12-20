@@ -12,7 +12,9 @@ All notable changes to this project are documented here. The format follows
   stopped marker, all in the script's own formats.
 - The helpers the slices share to run the tablet's tools and give their output byte for byte (`sys::output`,
   `output_within`, `call`, `tool`, `which`), the script's `receive` (with `copy_in`, `sha256_of`, `rm_f` and
-  `with_suffix`), `say_bytes`, and the harness's stand-ins for systemctl, pidof, uname and ip, with errors compared
+  `with_suffix`), BusyBox's `mv` and `mkdir -p` with the C library's error text (`mv`, `mkdir_p`, `errtext`,
+  `chmod`), the copies of the settings the script keeps (`copy_name`, `utc_stamp`, `old_copies`, `prune_copies`),
+  `say_bytes`, and the harness's stand-ins for systemctl, pidof, uname and ip, with errors compared
   apart from the shell's own diagnostics.
 - One file per slice for the actions, the safety core every write goes through, and one file per harness case.
 - The repository, to the maintainer's standard: the program `rmlink` with `version`, the checks, CI, Lint and the

@@ -21,7 +21,7 @@
 use super::Action;
 use crate::facts;
 use crate::safety::{self, Held};
-use crate::sys::{self, copy_in, receive, rm_f};
+use crate::sys::{self, chmod, copy_in, errtext, mkdir_p, mv, receive, rm_f};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -203,67 +203,6 @@ pub fn run(held: &Held, action: &str, words: &[&str], input: &mut dyn BufRead) -
 }
 
 // --- the tablet's tools, as the script meets them
-
-/// The text the C library gives an error, as BusyBox's tools print it after the colon.
-fn errtext(e: &std::io::Error) -> String {
-    #[cfg(target_os = "linux")]
-    if let Some(n) = e.raw_os_error() {
-        // SAFETY: strerror returns a pointer to a NUL-terminated string the C library owns, read at once
-        return unsafe { std::ffi::CStr::from_ptr(libc::strerror(n)) }
-            .to_string_lossy()
-            .into_owned();
-    }
-    e.to_string()
-}
-
-/// BusyBox's `mv src dest`: into `dest` when it is a folder (followed), else by a rename over it. A move that fails
-/// says so as BusyBox does and gives false.
-fn mv(src: &Path, dest: &Path) -> bool {
-    let to = if dest.is_dir() {
-        dest.join(src.file_name().unwrap_or_default())
-    } else {
-        dest.to_path_buf()
-    };
-    match std::fs::rename(src, &to) {
-        Ok(()) => true,
-        Err(e) => {
-            eprintln!("mv: can't rename '{}': {}", src.display(), errtext(&e));
-            false
-        }
-    }
-}
-
-/// BusyBox's `mkdir -p path`: each missing folder in turn; the one that cannot be made is named.
-fn mkdir_p(path: &Path) -> bool {
-    let mut at = PathBuf::new();
-    for part in path.components() {
-        at.push(part);
-        if at.is_dir() {
-            continue;
-        }
-        if let Err(e) = std::fs::create_dir(&at) {
-            if !at.is_dir() {
-                eprintln!(
-                    "mkdir: can't create directory '{}': {}",
-                    at.display(),
-                    errtext(&e)
-                );
-                return false;
-            }
-        }
-    }
-    true
-}
-
-#[cfg(target_os = "linux")]
-fn chmod(path: &Path, mode: u32) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).is_ok()
-}
-#[cfg(not(target_os = "linux"))]
-fn chmod(_path: &Path, _mode: u32) -> bool {
-    true
-}
 
 /// `[ -x path ]`: the running user may run it.
 fn executable(path: &Path) -> bool {
