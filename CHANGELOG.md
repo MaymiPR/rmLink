@@ -30,6 +30,6 @@ All notable changes to this project are documented here. The format follows
 - The equivalence harness: CI runs rmfakecloud-rs's `tablet/link.sh`, at the commit and sha256 `tests/link.sh.pin`
   names, and rmlink side by side under BusyBox and compares each line and exit code.
 - The link's read-only actions: `token`, `installed`, `templates`, `program`, `tripletap-version`, `system`,
-  `pieces`, `configs`, `clients`, `steady`, `vellum-state`, `vellum-log`, `os-state`, `files-list`,
+  `pieces`, `configs`, `clients`, `guard`, `steady`, `vellum-state`, `vellum-log`, `os-state`, `files-list`,
   `replaced-list`, `conf-read`, `tailscale-setup state`, `tailnet-ssh state` and `keepawake status`, each proven by
   the harness to print what `tablet/link.sh` prints, with its exit code.

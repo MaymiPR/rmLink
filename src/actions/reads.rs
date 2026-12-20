@@ -8,7 +8,7 @@
 //!
 //! Each prints what the arm of the same name in `tablet/link.sh` prints, byte for byte, with its exit code, and each
 //! is proven against that arm by the harness (`tests/cases/2-*.sh`). Where the script's way of reading something has
-//! a quirk, it is kept here and said where it is. `guard` joins once the safety core's `alive` (slice 4) is on main.
+//! a quirk, it is kept here and said where it is.
 
 use super::Action;
 use crate::{facts, sys};
@@ -33,6 +33,7 @@ const TSHOOK: &str = "/home/root/xovi/scripts/post-start/homecloud-tailscale.sh"
 const ETC_UNITS: &str = "/etc/systemd/system";
 const TSUNIT: &str = "homecloud-tailscaled.service";
 const JOURNAL: &str = "/home/root/.homecloud/swap.journal";
+const OWNER: &str = "/run/homecloud-link.guard";
 const SSH_HOOK: &str = "/home/root/xovi/scripts/post-start/homecloud-ssh.sh";
 
 pub const ACTIONS: &[Action] = &[
@@ -80,6 +81,11 @@ pub const ACTIONS: &[Action] = &[
         name: "clients",
         words: (0, 0),
         run: |_| clients(),
+    },
+    Action {
+        name: "guard",
+        words: (0, 0),
+        run: |_| guard(),
     },
     Action {
         name: "steady",
@@ -761,6 +767,25 @@ fn clients() -> u8 {
         l = l.plain(sum_or_none(&f));
     }
     say(&l.0);
+    0
+}
+
+/// `guard`: whether masks of the units that reboot the tablet were left behind: cleared just now (the marker the
+/// clean-up of a dead run leaves, removed once said, as the script's arm removes it), held by a run still going
+/// (the safety core's read-only `alive`), or none. The script clears a dead run's masks itself before any action
+/// runs, so a dead run's file never reaches this program.
+fn guard() -> u8 {
+    let owner = sys::at(OWNER);
+    let cleared = sys::at(&format!("{OWNER}.cleared"));
+    let left = if cleared.is_file() {
+        let _ = std::fs::remove_file(&cleared);
+        "cleared"
+    } else if owner.is_file() && crate::safety::Id::alive(&sys::read_value(&owner)) {
+        "held"
+    } else {
+        "none"
+    };
+    say(format!("homecloud-link guard {left}").as_bytes());
     0
 }
 
