@@ -31,7 +31,7 @@ use crate::safety::{self, Held, Refused};
 use crate::{say, state, sys};
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -207,10 +207,12 @@ fn outer(action: &str, arg: &str, want: &str) -> u8 {
     // the installer arrives whole and pinned before anything runs; the unit gets no input of its own
     if action == "vellum-install" {
         let boot = vstate("vellum-bootstrap.sh");
-        if let Err(code) = receive(&boot, 65536, VBOOT_SUM, &mut std::io::stdin().lock()) {
-            return code;
-        }
-        mv_f(&with_suffix(&boot, ".homecloud"), &boot);
+        let part = match sys::receive(&held, &boot, 65536, VBOOT_SUM, &mut std::io::stdin().lock())
+        {
+            Ok(part) => part,
+            Err(r) => return r.report(),
+        };
+        mv_f(&part, &boot);
     }
     let log = vstate("homecloud-vellum.log");
     if let Err(e) = fs::File::create(&log) {
@@ -598,7 +600,7 @@ impl Unit<'_> {
         also: &[&Path],
     ) -> Result<(), Refused> {
         let step = vstate("homecloud-vellum.step");
-        let running = with_suffix(&step, ".running");
+        let running = sys::with_suffix(&step, ".running");
         let log = vstate("homecloud-vellum.log");
         let _ = fs::remove_file(&step);
         if let Err(e) = fs::File::create(&running) {
@@ -774,8 +776,8 @@ fn version_of(name: &str) -> String {
 /// What Vellum has now, kept beside the unit's files: the world and the installed list, each written to `.new` and
 /// renamed over the old one; false when any step fails.
 fn keep(world: &Path, list: &Path) -> bool {
-    let w_new = with_suffix(world, ".new");
-    let l_new = with_suffix(list, ".new");
+    let w_new = sys::with_suffix(world, ".new");
+    let l_new = sys::with_suffix(list, ".new");
     if fs::copy(sys::at(VELLUM).join("etc/apk/world"), &w_new).is_err() {
         return false;
     }
@@ -934,58 +936,6 @@ fn vmoved() {
 /// `systemctl is-active --quiet unit`.
 fn active(unit: &str) -> bool {
     sys::ok("systemctl", &["is-active", "--quiet", unit])
-}
-
-/// The input, at most `most` bytes, into `<path>.homecloud`, kept only when its sha256 is `sum` (`receive`): an input
-/// that did not arrive whole leaves the old file in place.
-fn receive(path: &Path, most: u64, sum: &str, input: &mut dyn Read) -> Result<(), u8> {
-    let part = with_suffix(path, ".homecloud");
-    let _ = fs::remove_file(&part);
-    if let Ok(mut f) = fs::File::create(&part) {
-        // dd bs=65536 count=most/65536 iflag=fullblock: whole blocks, at most `most` bytes
-        let mut left = most - most % 65536;
-        let mut buf = vec![0u8; 65536];
-        while left > 0 {
-            let want = buf.len().min(left as usize);
-            let n = match input.read(&mut buf[..want]) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => n,
-            };
-            if f.write_all(&buf[..n]).is_err() {
-                break;
-            }
-            left -= n as u64;
-        }
-    }
-    let whole = fs::metadata(&part).is_ok_and(|m| m.len() > 0);
-    if !whole || sha256_of(&part).as_deref() != Some(sum) {
-        let _ = fs::remove_file(&part);
-        return Err(no(
-            &format!(
-                "homecloud-link: {} did not arrive whole; the old file stays",
-                path.display()
-            ),
-            4,
-        ));
-    }
-    Ok(())
-}
-
-fn sha256_of(path: &Path) -> Option<String> {
-    use sha2::{Digest, Sha256};
-    let bytes = fs::read(path).ok()?;
-    Some(
-        Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
-    )
-}
-
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut s = path.as_os_str().to_owned();
-    s.push(suffix);
-    PathBuf::from(s)
 }
 
 /// Bytes to the output as they are (Vellum's own lines); a closed output ends the program as `say` does.
