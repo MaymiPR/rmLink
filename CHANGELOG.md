@@ -10,6 +10,8 @@ All notable changes to this project are documented here. The format follows
 
 - `restart`, on the safety core: the lock its script holds, the interface's start counter, the crash guard's masks, the
   stopped marker, all in the script's own formats.
+- The actions that stop the interface: `conf-set`, `conf-restore`, `sleep-screen`, `unpair`, `stock`,
+  `hashtab-rebuild` and `xovi-debug`, through the safety core, with harness cases for each and for runs cut off.
 - One file per slice for the actions, the safety core every write goes through, and one file per harness case.
 - The repository, to the maintainer's standard: the program `rmlink` with `version`, the checks, CI, Lint and the
   release workflow.
