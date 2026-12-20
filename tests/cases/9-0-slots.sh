@@ -76,12 +76,12 @@ esac"
     supply battery type=Battery capacity=80 status=Discharging
     supply charger type=USB online=0
     # every slot tool by its path in the test folder, so no BusyBox tool of the same name runs in its place
-    sed -i -e "s#/usr/sbin/#$root/usr/sbin/#g" -e "s#/usr/lib/swupdate/#$root/usr/lib/swupdate/#g" \
-        -e "s# /etc/os-release# $root/etc/os-release#g" -e "s#/etc/hwrevision#$root/etc/hwrevision#g" \
-        -e "s#/dev/mmcblk0boot#$root/dev/mmcblk0boot#g" \
+    # (fresh rewrites os-release, hwrevision, rootdev, the stock updater, the boot partitions and df already; its
+    # os-release rule also reaches the mounted slot's "$at/etc/os-release", which is put back here)
+    sed -i -e "s#\\\$at$root/etc/os-release#\\\$at/etc/os-release#g" -e "s#/usr/lib/swupdate/#$root/usr/lib/swupdate/#g" \
         -e "s#e2fsck -fn#$root/bin/e2fsck -fn#g" -e "s#mount -o ro,noload#$root/bin/mount -o ro,noload#g" \
         -e "s#umount \"#$root/bin/umount \"#g" -e "s#command -v fuser#command -v $root/bin/fuser#g" \
-        -e "s#! fuser #! $root/bin/fuser #g" -e "s#df -kP#$root/bin/df -kP#g" -e "s#mmc bootpart#$root/bin/mmc bootpart#g" \
+        -e "s#! fuser #! $root/bin/fuser #g" -e "s#mmc bootpart#$root/bin/mmc bootpart#g" \
         -e "s#systemd-run #$root/bin/systemd-run #g" -e "s#systemctl #$root/bin/systemctl #g" \
         -e "s#journalctl #$root/bin/journalctl #g" "$root/link.sh"
 }
