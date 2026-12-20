@@ -37,3 +37,7 @@ All notable changes to this project are documented here. The format follows
   `pieces`, `configs`, `clients`, `guard`, `steady`, `vellum-state`, `vellum-log`, `os-state`, `files-list`,
   `replaced-list`, `conf-read`, `tailscale-setup state`, `tailnet-ssh state` and `keepawake status`, each proven by
   the harness to print what `tablet/link.sh` prints, with its exit code.
+- The OS actions of a Paper Pro on 3.22 or later, `os-check`, `os-install`, `os-done`, `os-switch` and `os-reboot`,
+  with the battery guard (50% on battery, or 20% while charging) and the crash guard through a restart. The harness
+  proves each against the script on stand-in slot tools and a stand-in power supply: every refusal, the tools called
+  and their order, a step that fails halfway and a run cut off while the image arrives.
