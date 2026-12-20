@@ -79,7 +79,7 @@ with_xovi() {
 # what a run left: the calls that change systemd, and the link's files in /run
 left() {
     grep -E '^(systemctl (mask|unmask|stop|start|reset-failed)|xovi start)' "$root/calls" 2>/dev/null || true
-    for f in starts guard lock; do [ ! -e "$root/run/homecloud-link.$f" ] || echo "$f: $(cat "$root/run/homecloud-link.$f")"; done
+    for f in starts guard stopped lock; do [ ! -e "$root/run/homecloud-link.$f" ] || echo "$f: $(cat "$root/run/homecloud-link.$f")"; done
 }
 # runs a command; with $CUT set (a signal's name), sends that signal, once the masks are up and a second later, to
 # the run that put them up (the first word of the masks' owner: link.sh's own process, or rmlink's), as a dropped
@@ -97,6 +97,39 @@ cut_off() {
     kill "-$CUT" "$(cut -d' ' -f1 "$root/run/homecloud-link.guard")" 2>/dev/null || true
     wait "$pid" || c=$?
     return "$c"
+}
+# rmlink alone, run by a stand-in for the script that holds the lock (as in same_held), its output closed with
+# HARNESS_CLOSED=1; sets $agent_code and prints what it said
+agent_held() {
+    local c=0 out
+    # shellcheck disable=SC2016 # the stand-in's own $$ and $@
+    out=$(RMLINK_TEST_ROOT="$root" RMLINK_TEST_NOW="$now" PATH="$root/bin:$PATH" sh -c '
+        echo "$$ $(cat "$RMLINK_TEST_ROOT/proc/sys/kernel/random/boot_id") $(sed "s/.*) //" /proc/$$/stat | cut -d" " -f20)" \
+            > "$RMLINK_TEST_ROOT/run/homecloud-link.lock"
+        if [ "${HARNESS_CLOSED:-}" = 1 ]; then
+            { sleep 1; "$@" 2>"$RMLINK_TEST_ROOT/said"; echo $? > "$RMLINK_TEST_ROOT/code"; } | true
+            c=$(cat "$RMLINK_TEST_ROOT/code")
+        else
+            "$@"
+            c=$?
+        fi
+        rm -f "$RMLINK_TEST_ROOT/run/homecloud-link.lock"
+        exit "$c"' rmlink "$agent" "$@" 2>&1) || c=$?
+    agent_code=$c
+    echo "$out"
+}
+# a check of what a run left, by name: passes when the two texts are the same
+left_is() { # name, the text left() must give
+    local have
+    have=$(left)
+    if [ "$have" = "$2" ]; then
+        echo "same: $1"
+    else
+        echo "DIFFERENT: $1"
+        while read -r l; do echo "    want: $l"; done <<< "$2"
+        while read -r l; do echo "    have: $l"; done <<< "$have"
+        failed=1
+    fi
 }
 # an action that takes the lock: link.sh takes it itself; rmlink is run by a stand-in for the script that has taken
 # it (the lock names that shell, as link.sh's own does). Each runs on its own copy of the same test folder, and what

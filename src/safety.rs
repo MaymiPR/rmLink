@@ -26,12 +26,36 @@
 //! | `loaded`, `settle` | [`Held::loaded`], [`Held::settle`] |
 //! | the trap on HUP, INT, TERM, PIPE | [`Held::go_on`] at each safe point |
 //!
-//! Not here: the Vellum unit's own rules (`worker`: no reset while it runs, `noted`), which slice 8 adds through
-//! this module.
+//! | `guard` alone, then `guarded=` before a reboot | [`Held::guard`], [`Held::keep_masks`] |
+//! | `enough_power` | [`Held::enough_power`] |
+//! | `keep_old` (a file kept while a trial is open) | [`Held::keep_old`] |
+//! | stock's start, `start_ui` after an action's own work | [`Stopped::start_stock`], [`Stopped::start_ui`] |
+//!
+//! Every way out lets go of what this run holds:
+//!
+//! - a return, `?` or a signal of the trap at a safe point ([`Held::go_on`]): the destructors, in order;
+//! - a closed output: [`crate::say`] does not end the program while a guard is up, it notes the cut instead, and the
+//!   action ends at its next safe point through the destructors;
+//! - a panic (the release profile aborts): a panic hook does the same clean-up before the abort ([`emergency`]);
+//! - SIGKILL, or a signal the program cannot note: nothing here runs. The marker and the masks' owner name this
+//!   program, and the script's `after_agent` (rmfakecloud-rs, from dispatcher 83) starts the interface, lifts the masks
+//!   and removes both once this program is gone; a run of an older script clears them at its next action.
+//!
+//! The swap journal and the trial's put back stay wholly in the script: this program never writes the journal, and
+//! the script finishes an open one before it hands over, so no interface this program starts can meet a document half
+//! swapped. [`Held::keep_old`] only adds to an open trial's list, in the script's format.
+//!
+//! [`Held::room`] is for the Vellum unit (slice 8), which counts starts before each one: no other action of the script
+//! refuses on it, so no other action here calls it. The Vellum unit's other rules (no reset while it runs, `noted`)
+//! come with slice 8, through this module. The root partition made writable and read-only again (the shared `persist`
+//! crate) comes with slice 7 as [`Held::system_write`].
 
 use crate::{state, sys};
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::fmt;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const LOCK: &str = "/run/homecloud-link.lock";
 const OWNER: &str = "/run/homecloud-link.guard";
@@ -39,6 +63,8 @@ const STOPPED: &str = "/run/homecloud-link.stopped";
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 const ETC_UNITS: &str = "/etc/systemd/system";
 const MODS: &str = "/home/root/xovi/start";
+const STOCK: &str = "/home/root/xovi/stock";
+const TRIAL: &str = "/home/root/.homecloud/trial";
 const UI: &str = "xochitl.service";
 /// The units the interface's `OnFailure=` starts, which reboot the tablet, and the service `emergency.target`
 /// requires.
@@ -54,28 +80,50 @@ const STARTED: &str = "MESSAGE_ID=39f53479d3a045ac8e11786248231fbf";
 /// prints it with `eprintln!` (nothing when it is empty) and returns the code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
-    pub line: &'static str,
+    pub line: Cow<'static, str>,
     pub code: u8,
 }
 
 impl Refused {
     /// Another action holds the tablet: the lock is not the script's that runs this program.
     pub const BUSY: Refused = Refused {
-        line: "homecloud-link: another action runs on the tablet",
+        line: Cow::Borrowed("homecloud-link: another action runs on the tablet"),
         code: 5,
     };
     /// `failing`.
     pub const FAILING: Refused = Refused {
-        line: "homecloud-link: the interface is failing by itself",
+        line: Cow::Borrowed("homecloud-link: the interface is failing by itself"),
         code: 3,
     };
     /// `guard`, when the masks cannot hold.
     pub const UNGUARDED: Refused = Refused {
-        line: "homecloud-link: the tablet's reboot on a crash could not be held off, so nothing restarts",
+        line: Cow::Borrowed("homecloud-link: the tablet's reboot on a crash could not be held off, so nothing restarts"),
         code: 1,
     };
     /// A signal of the trap came: the run ends with 1 and says nothing, as the script's `exit 1` does.
-    pub const CUT: Refused = Refused { line: "", code: 1 };
+    pub const CUT: Refused = Refused {
+        line: Cow::Borrowed(""),
+        code: 1,
+    };
+    /// The stopped marker could not be written: nothing is stopped, as the clean-up after a kill needs it.
+    pub const UNMARKED: Refused = Refused {
+        line: Cow::Borrowed(
+            "homecloud-link: the interface could not be marked as stopped, so nothing restarts",
+        ),
+        code: 1,
+    };
+    /// A guard a later slice brings, not in this build.
+    pub const NOT_YET: Refused = Refused {
+        line: Cow::Borrowed("rmlink: this guard is not in this build"),
+        code: 1,
+    };
+
+    fn owned(line: String, code: u8) -> Refused {
+        Refused {
+            line: Cow::Owned(line),
+            code,
+        }
+    }
 
     /// Says the line, if any, and gives the exit code.
     pub fn report(&self) -> u8 {
@@ -88,7 +136,7 @@ impl Refused {
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.line)
+        f.write_str(&self.line)
     }
 }
 
@@ -144,6 +192,7 @@ fn start_time(pid: u32) -> String {
 /// Proof that `/run/homecloud-link.lock` names the script that runs this program: only [`held`] makes one, and every
 /// write that needs the lock takes it. The masks it puts up are lifted when it is dropped (`unguard`).
 #[derive(Debug)]
+#[must_use = "dropping it lifts the masks at once"]
 pub struct Held {
     me: Id,
     guarded: Cell<bool>,
@@ -153,6 +202,7 @@ pub struct Held {
 /// action is refused otherwise. An action that writes anything calls this first; a read-only action never does.
 pub fn held() -> Result<Held, Refused> {
     sys::note_signals();
+    on_panic();
     let parent = Id::of(sys::parent());
     let lock = sys::read_value(&sys::at(LOCK));
     let words = parent.as_str().split(' ').filter(|w| !w.is_empty()).count();
@@ -225,7 +275,11 @@ impl Held {
         self.go_on()?;
         // the marker before the stop: a run killed between the two leaves a marker of a dead run, and the next run
         // starts an interface that may be running already, which does no harm
-        let _ = std::fs::write(sys::at(STOPPED), format!("{}\n", self.me.as_str()));
+        if std::fs::write(sys::at(STOPPED), format!("{}\n", self.me.as_str())).is_err() {
+            self.unguard();
+            return Err(Refused::UNMARKED);
+        }
+        STOPPED_NOW.store(true, Ordering::SeqCst);
         sys::pass("systemctl", &["stop", UI], false);
         Ok(Stopped {
             held: self,
@@ -233,7 +287,10 @@ impl Held {
         })
     }
 
-    fn guard(&self) -> Result<(), Refused> {
+    /// The crash reboot masked under this run's name (`guard`), once a run: for an action that restarts the tablet
+    /// itself (`os-reboot`) without stopping the interface first. [`Held::stop_ui`] does it too. Refused with the
+    /// script's line, the owner removed and nothing masked, when the masks cannot hold.
+    pub fn guard(&self) -> Result<(), Refused> {
         if self.guarded.get() {
             return Ok(());
         }
@@ -247,7 +304,96 @@ impl Held {
             return Err(Refused::UNGUARDED);
         }
         self.guarded.set(true);
+        MASKED.store(true, Ordering::SeqCst);
         Ok(())
+    }
+
+    /// `unguard`: the masks lifted and their owner removed.
+    fn unguard(&self) {
+        // after a panic's clean-up the masks are lifted already
+        if self.guarded.replace(false) && MASKED.swap(false, Ordering::SeqCst) {
+            unmask();
+        }
+    }
+
+    /// The masks kept up past this program (`guarded=` before `systemctl reboot`): the tablet restarts with them, and
+    /// a reboot empties /run. Only after the reboot was asked for.
+    pub fn keep_masks(self) {
+        self.guarded.set(false);
+        MASKED.store(false, Ordering::SeqCst);
+    }
+
+    /// `enough_power`, for a write that must not lose power midway (an OS install, a restart into another slot): 50%
+    /// on battery, or 20% while charging; refused with the script's lines (4) otherwise, and when the level is not
+    /// read.
+    pub fn enough_power(&self) -> Result<(), Refused> {
+        let Some((pct, on)) = crate::facts::power(&sys::at("/sys/class/power_supply")) else {
+            return Err(Refused::owned(
+                "homecloud-link: the battery level could not be read, so this waits: plug in the charger and try again"
+                    .into(),
+                4,
+            ));
+        };
+        let n: u64 = pct.parse().unwrap_or(0);
+        if on && n < 20 {
+            return Err(Refused::owned(
+                format!("homecloud-link: Battery at {pct}% while charging. Wait until 20%."),
+                4,
+            ));
+        }
+        if !on && n < 50 {
+            return Err(Refused::owned(
+                format!(
+                    "homecloud-link: Battery at {pct}%. Plug in the charger, or wait until 50%."
+                ),
+                4,
+            ));
+        }
+        Ok(())
+    }
+
+    /// `keep_old`: while a trial is open, the file at `path` as it is now is kept (or noted as absent) before it is
+    /// first replaced, in the trial's own format (`<n> <path>` or `- <path>` in its list, the copy named `<n>`).
+    pub fn keep_old(&self, path: &str) -> Result<(), Refused> {
+        let trial = sys::at(TRIAL);
+        if !trial.join("open").is_file() {
+            return Ok(());
+        }
+        let list = trial.join("list");
+        let text = std::fs::read(&list).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        if text
+            .lines()
+            .any(|l| l.split_whitespace().nth(1) == Some(path))
+        {
+            return Ok(());
+        }
+        let file = sys::at(path);
+        let line = if file.is_file() {
+            let n = text.bytes().filter(|&b| b == b'\n').count();
+            if sys::copy_keeping(&file, &trial.join(n.to_string())).is_err() {
+                return Err(Refused::owned(
+                    format!("homecloud-link: {path} could not be kept for putting back, so it was not replaced"),
+                    4,
+                ));
+            }
+            format!("{n} {path}\n")
+        } else {
+            format!("- {path}\n")
+        };
+        use std::io::Write;
+        let _ = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&list)
+            .and_then(|mut f| f.write_all(line.as_bytes()));
+        Ok(())
+    }
+
+    /// A system file written with the root partition writable in a private mount namespace, read-only again after:
+    /// the shared `persist` crate, which slice 7 brings. Refuses until then.
+    pub fn system_write<T>(&self, _write: impl FnOnce() -> T) -> Result<T, Refused> {
+        Err(Refused::NOT_YET)
     }
 
     /// Whether the running interface loaded xovi (`loaded`): waits up to 20 s for it, a signal of the trap or not, as
@@ -293,13 +439,7 @@ impl Held {
 impl Drop for Held {
     /// `unguard`: the masks lifted and their owner removed, on every way out.
     fn drop(&mut self) {
-        if self.guarded.get() {
-            let mut args = vec!["unmask", "--runtime"];
-            args.extend(ONFAILURE);
-            sys::ok("systemctl", &args);
-            let _ = std::fs::remove_file(sys::at(OWNER));
-            self.guarded.set(false);
-        }
+        self.unguard();
     }
 }
 
@@ -325,6 +465,7 @@ impl Loaded {
 /// signal at a safe point) it is started on the way out, as the script's `finish` does, so no path leaves it
 /// stopped.
 #[derive(Debug)]
+#[must_use = "dropping it starts the interface at once"]
 pub struct Stopped<'a> {
     held: &'a Held,
     started: bool,
@@ -337,6 +478,12 @@ pub struct Started {
 }
 
 impl Stopped<'_> {
+    /// `reset` while the interface is stopped, before an action's own work: the failed state and start counter
+    /// cleared, the start noted.
+    pub fn reset(&self) {
+        reset();
+    }
+
     /// Starts the interface again (`start_ui`'s second half): a crash on its way out noted, the start counter reset
     /// and the start noted (`reset`), then started through xovi's start, or plainly, and the marker removed
     /// (`started_ui`). The masks stay up until the [`Held`] goes.
@@ -348,26 +495,96 @@ impl Stopped<'_> {
         } else {
             sys::pass("systemctl", &["start", UI], true);
         }
+        self.started();
+        Started { crashed }
+    }
+
+    /// The script's whole `start_ui` after an action's own work: the interface stopped again (under the same guard),
+    /// then [`Stopped::start`].
+    pub fn start_ui(self) -> Started {
+        sys::pass("systemctl", &["stop", UI], false);
+        self.start()
+    }
+
+    /// `stock`'s start: the interface without the mods, through xovi's own stock start where it is there (its output
+    /// left out), else plainly; no crash check.
+    pub fn start_stock(mut self) {
+        let stock = sys::at(STOCK);
+        if executable(&stock) {
+            sys::ok(&stock.to_string_lossy(), &[]);
+        } else {
+            sys::pass("systemctl", &["start", UI], true);
+        }
+        self.started();
+    }
+
+    fn started(&mut self) {
         let _ = std::fs::remove_file(sys::at(STOPPED));
+        STOPPED_NOW.store(false, Ordering::SeqCst);
         self.started = true;
         let _ = self.held;
-        Started { crashed }
     }
 }
 
 impl Drop for Stopped<'_> {
     /// `finish` for an interface this run stopped and did not start: the counter reset, then started.
     fn drop(&mut self) {
-        if !self.started {
-            reset();
-            if xovi() {
-                sys::ok(&sys::at(MODS).to_string_lossy(), &[]);
-            } else {
-                sys::ok("systemctl", &["start", UI]);
-            }
-            let _ = std::fs::remove_file(sys::at(STOPPED));
+        // after a panic's clean-up the interface is started already
+        if !self.started && STOPPED_NOW.load(Ordering::SeqCst) {
+            start_left();
         }
     }
+}
+
+/// Whether a guard is up now (masks, or an interface stopped): [`crate::say`] then notes a closed output as a cut
+/// instead of ending the program.
+pub fn guarding() -> bool {
+    MASKED.load(Ordering::SeqCst) || STOPPED_NOW.load(Ordering::SeqCst)
+}
+
+static MASKED: AtomicBool = AtomicBool::new(false);
+static STOPPED_NOW: AtomicBool = AtomicBool::new(false);
+
+/// What a panic leaves (the release profile aborts, and no destructor runs): an interface this run stopped is started,
+/// then the masks lifted, as `finish` does.
+pub fn emergency() {
+    if STOPPED_NOW.swap(false, Ordering::SeqCst) {
+        start_left();
+    }
+    if MASKED.swap(false, Ordering::SeqCst) {
+        unmask();
+    }
+}
+
+fn on_panic() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            emergency();
+            before(info);
+        }));
+    });
+}
+
+/// `finish`'s start of an interface this run stopped and did not start: the counter reset, then started, output left
+/// out; the marker removed.
+fn start_left() {
+    reset();
+    if xovi() {
+        sys::ok(&sys::at(MODS).to_string_lossy(), &[]);
+    } else {
+        sys::ok("systemctl", &["start", UI]);
+    }
+    let _ = std::fs::remove_file(sys::at(STOPPED));
+    STOPPED_NOW.store(false, Ordering::SeqCst);
+}
+
+fn unmask() {
+    let mut args = vec!["unmask", "--runtime"];
+    args.extend(ONFAILURE);
+    sys::ok("systemctl", &args);
+    let _ = std::fs::remove_file(sys::at(OWNER));
 }
 
 /// `reset`: the interface's failed state and start rate counter cleared, and the start noted, the notes replaced by
@@ -389,11 +606,15 @@ fn restarts() -> String {
 
 /// Whether the tablet has xovi, whose start loads the mods (`xovi`: an executable file).
 fn xovi() -> bool {
-    let p = sys::at(MODS);
+    executable(&sys::at(MODS))
+}
+
+/// `[ -x ]`: a file with an execute bit.
+fn executable(p: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(&p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     }
     #[cfg(not(unix))]
     {

@@ -139,6 +139,24 @@ pub fn note_signals() {
     }
 }
 
+/// Notes a cut as a signal would: a closed output while a guard is up.
+pub fn set_cut() {
+    CUT.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// `cp -p`: the file copied with its mode and times.
+pub fn copy_keeping(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::copy(from, to)?;
+    let meta = std::fs::metadata(from)?;
+    if let Ok(t) = meta.modified() {
+        std::fs::File::options()
+            .write(true)
+            .open(to)?
+            .set_modified(t)?;
+    }
+    Ok(())
+}
+
 /// Whether one of the trap's signals came since [`note_signals`].
 pub fn cut() -> bool {
     CUT.load(std::sync::atomic::Ordering::SeqCst)
