@@ -21,7 +21,7 @@ now=1800000000
 failed=0
 root=
 
-# a fresh test folder: the stand-ins for date (the clock) and journalctl (the starts it lists, from the file
+# a fresh test folder: the stand-ins for date (the clock), df and journalctl (the starts it lists, from the file
 # journal: one time in seconds a line), and the script with its paths rewritten into it. BusyBox's shell runs its own
 # date before any on PATH, so the script's `date +%s` is rewritten to name the stand-in.
 fresh() {
@@ -32,6 +32,9 @@ fresh() {
     : > "$root/journal"
     # shellcheck disable=SC2016 # the stand-in's own $1 and $@
     printf '#!/bin/sh\nif [ "$1" = +%%s ]; then echo %s; else exec busybox date "$@"; fi\n' "$now" > "$root/bin/date"
+    # rmlink runs its tools from the test folder's bin only: df is BusyBox's own there, as the shell's is
+    # shellcheck disable=SC2016 # the stand-in's own $@
+    printf '#!/bin/sh\nexec busybox df "$@"\n' > "$root/bin/df"
     cat > "$root/bin/journalctl" <<STAND
 #!/bin/sh
 case " \$* " in
@@ -39,7 +42,7 @@ case " \$* " in
     *) while read -r t; do echo "Started xochitl.service"; done < "$root/journal" ;;
 esac
 STAND
-    chmod +x "$root/bin/date" "$root/bin/journalctl"
+    chmod +x "$root/bin/date" "$root/bin/df" "$root/bin/journalctl"
     sed -e "1a PATH=\"$root/bin:\$PATH\"" -e "s#date +%s#$root/bin/date +%s#g" -e "s#/home/root/#$root/home/root/#g" -e "s#/sys/#$root/sys/#g" \
         -e "s#/run/homecloud#$root/run/homecloud#g" -e "s#\"/proc/#\"$root/proc/#g" "$link" > "$root/link.sh"
 }
@@ -112,6 +115,10 @@ else
     echo "DIFFERENT: a closed output: exit $code, said: $said"
     failed=1
 fi
+
+# the OS actions, on fake slot tools and a fake power supply
+# shellcheck source=tests/harness_os.sh
+. tests/harness_os.sh
 
 rm -rf "$root"
 exit "$failed"

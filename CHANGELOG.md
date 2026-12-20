@@ -18,3 +18,7 @@ All notable changes to this project are documented here. The format follows
   holds the test folder's variable.
 - The equivalence harness: CI runs rmfakecloud-rs's `tablet/link.sh`, at the commit and sha256 `tests/link.sh.pin`
   names, and rmlink side by side under BusyBox and compares each line and exit code.
+- The OS actions of a Paper Pro on 3.22 or later, `os-check`, `os-install`, `os-done`, `os-switch` and `os-reboot`,
+  with the battery guard (50% on battery, or 20% while charging) and the crash guard through a restart. The harness
+  proves each against the script on stand-in slot tools and a stand-in power supply: every refusal, the tools called
+  and their order, a step that fails halfway and a run cut off while the image arrives.

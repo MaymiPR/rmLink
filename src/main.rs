@@ -3,17 +3,22 @@
 //! itself. Every line it prints for the server is in docs/INTERFACE.md.
 
 mod facts;
+mod guard;
+mod os;
 mod state;
 mod sys;
 
 use sha2::{Digest, Sha256};
 use std::process::ExitCode;
+use sys::say;
 
 const USAGE: &str = "usage: rmlink <action> [words]
 
   self-test   rmlink ok <version> <sha256 of this program>
   facts       the battery, the clock, the room under /home/root and the interface's recent starts
   version     print the version
+  os-check, os-install, os-done, os-switch, os-reboot
+              the OS actions of a Paper Pro, each on the owner's own confirmed press
 
 rmlink is run by the tablet link's script, not by hand. docs/INTERFACE.md lists its actions.";
 
@@ -54,16 +59,6 @@ fn self_test() -> Result<String, String> {
     ))
 }
 
-/// One line to the output. The server may have gone (a dropped link closes the output): then the program ends at
-/// once with exit code 1, as on TERM, and writes nothing more.
-fn say(line: &str) {
-    use std::io::Write;
-    let mut out = std::io::stdout().lock();
-    if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
-        std::process::exit(1);
-    }
-}
-
 fn main() -> ExitCode {
     sys::end_with_parent();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -75,6 +70,18 @@ fn main() -> ExitCode {
             eprintln!("{e}");
             return ExitCode::from(2);
         }
+    }
+    if let Some(action) = args.first().filter(|a| os::ACTIONS.contains(&a.as_str())) {
+        let word = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
+        let done = os::words(action, word(1), word(2), args.len() - 1)
+            .and_then(|()| os::run(action, word(1), word(2)));
+        return match done {
+            Ok(code) => ExitCode::from(code),
+            Err(os::Refusal(code, line)) => {
+                eprintln!("{line}");
+                ExitCode::from(code)
+            }
+        };
     }
     match args
         .iter()
