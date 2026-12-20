@@ -22,7 +22,8 @@ failed=0
 root=
 
 # a fresh test folder: the stand-ins for date (the clock) and journalctl (the starts it lists, from the file
-# journal: one time in seconds a line), and the script with its paths rewritten into it
+# journal: one time in seconds a line), and the script with its paths rewritten into it. BusyBox's shell runs its own
+# date before any on PATH, so the script's `date +%s` is rewritten to name the stand-in.
 fresh() {
     [ -z "$root" ] || rm -rf "$root"
     root=$(mktemp -d)
@@ -39,7 +40,7 @@ case " \$* " in
 esac
 STAND
     chmod +x "$root/bin/date" "$root/bin/journalctl"
-    sed -e "1a PATH=\"$root/bin:\$PATH\"" -e "s#/home/root/#$root/home/root/#g" -e "s#/sys/#$root/sys/#g" \
+    sed -e "1a PATH=\"$root/bin:\$PATH\"" -e "s#date +%s#$root/bin/date +%s#g" -e "s#/home/root/#$root/home/root/#g" -e "s#/sys/#$root/sys/#g" \
         -e "s#/run/homecloud#$root/run/homecloud#g" -e "s#\"/proc/#\"$root/proc/#g" "$link" > "$root/link.sh"
 }
 supply() { # name, then file=value pairs
