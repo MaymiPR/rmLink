@@ -28,6 +28,10 @@ tree() {
                 echo "$p -> $(readlink "$p")"
             elif [ -d "$p" ]; then
                 echo "$p/ $(stat -c '%a %u:%g' "$p")"
+            elif [ "${p##*/.homecloud/trial/}" = list ]; then
+                # the trial's list names paths: link.sh's (rewritten into the test folder) with the folder in front,
+                # rmlink's as the tablet names them
+                echo "$p $(stat -c '%a %u:%g' "$p") $(sed "s#$root##g" "$p" | sha256sum | cut -d' ' -f1)"
             elif [ -f "$p" ]; then
                 echo "$p $(stat -c '%a %u:%g %s' "$p") $(sha256sum <"$p" | cut -d' ' -f1)"
             else

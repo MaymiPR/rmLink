@@ -60,9 +60,9 @@ lets the tool finish before its own trap runs.
 The files `patch`, `client-file` and `installer` receive arrive whole or not at all: at most their cap is read into
 `<path>.homecloud`, which is kept only when it is not empty and its sha256 is the one given; otherwise it is removed,
 the old file stays and the action ends with `homecloud-link: <path> did not arrive whole; the old file stays` and
-exit code 4. While a trial is open, `patch` and `client-file` (not a `config.qml`) must first keep the file they
-replace in the trial folder, which only the safety core writes; until it has a guard for that, they refuse there with
-`homecloud-link: <path> could not be kept for putting back, so it was not replaced` and exit code 4.
+exit code 4. While a trial is open, `patch` and `client-file` (not a `config.qml`) first keep the file they
+replace in the trial folder, through the safety core's guard and in the link script's format; a copy that fails ends
+with `homecloud-link: <path> could not be kept for putting back, so it was not replaced` and exit code 4.
 
 The Files tool's paths are absolute, of printable ASCII, at most 1024 bytes, without `.` or `..` parts or `//`
 (else `homecloud-link: not a path the link takes`, exit 2). Only what is under /home/root is written, judged on the

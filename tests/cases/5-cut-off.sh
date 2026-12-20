@@ -6,6 +6,20 @@
 # input's first part, then the action's words. What is left on disk must be the same: the old file in place, and a
 # part only where neither side could remove it (a KILL), which the next files-put removes. A KILL leaves the lock of a
 # dead run on both sides, which the next run's script takes over.
+# waits for a side that was cut off; one still going after 20 s is stuck: its processes are shown, and it is killed
+# with them, so the case fails instead of the job
+settle() { # pid, side
+    local i=0
+    while kill -0 "$1" 2>/dev/null && [ "$i" -lt 200 ]; do sleep 0.1; i=$((i + 1)); done
+    if kill -0 "$1" 2>/dev/null; then
+        echo "STUCK: cut off: $2 still runs after 20 s" >&2
+        ps -eo pid,ppid,stat,args >&2 || true
+        pkill -KILL -P "$1" 2>/dev/null || true
+        kill -KILL "$1" 2>/dev/null || true
+        failed=1
+    fi
+    wait "$1" 2>/dev/null || true
+}
 cut() {
     local name=$1 how=$2 part shell_tree agent_tree pid
     part=$(at_run "$3")
@@ -16,7 +30,7 @@ cut() {
     pid=$!
     sleep 2
     kill -"$how" "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
+    settle "$pid" link.sh
     sleep 3
     shell_tree=$(tree)
     rm -rf "$root"
@@ -32,7 +46,7 @@ cut() {
     else
         kill -TERM "$(cat "$inputs/agent.pid")" 2>/dev/null || true
     fi
-    wait "$pid" 2>/dev/null || true
+    settle "$pid" rmlink
     sleep 3
     agent_tree=$(tree)
     if [ "$shell_tree" = "$agent_tree" ]; then

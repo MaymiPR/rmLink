@@ -375,20 +375,23 @@ fn receive(
     Ok(part)
 }
 
-/// The trial's `keep_old`, before a file is replaced while a trial is open. The trial folder's format is the safety
-/// core's (slice 4), byte for byte the link script's, and only it writes there: this calls its guard once its
-/// signature lands, and until then refuses to replace anything while a trial is open, so nothing is replaced unkept.
-fn keep_old(path: &Path) -> Result<(), Stop> {
-    if !sys::at("/home/root/.homecloud/trial/open").is_file() {
-        return Ok(());
+/// The trial's `keep_old`, before a file is replaced while a trial is open: the safety core's guard, which alone
+/// writes the trial folder, given the path as the tablet names it.
+fn keep_old(held: &Held, path: &Path) -> Result<(), Stop> {
+    held.keep_old(&tablet(path))
+        .map_err(|r| stop(r.code, r.line.to_string()))
+}
+
+/// The path as the tablet names it: without the harness's test folder in front.
+fn tablet(path: &Path) -> String {
+    let root = sys::at("");
+    if root.as_os_str().is_empty() {
+        return path.display().to_string();
     }
-    Err(stop(
-        4,
-        format!(
-            "homecloud-link: {} could not be kept for putting back, so it was not replaced",
-            path.display()
-        ),
-    ))
+    match path.strip_prefix(&root) {
+        Ok(rest) => format!("/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
 }
 
 // --- patch, code, installer, client-file, client-remove
@@ -405,7 +408,7 @@ fn patch(held: &Held, arg: &str, want: &str, input: &mut dyn Read) -> Done {
     }
     let to = xovi.join(arg);
     let part = receive(held, &to, MIB, want, input)?;
-    keep_old(&to)?;
+    keep_old(held, &to)?;
     mv(&part, &to);
     Ok(format!("homecloud-link written {}", to.display()))
 }
@@ -486,7 +489,7 @@ fn client_file(held: &Held, arg: &str, want: &str, input: &mut dyn Read) -> Done
         chmod(&part, 0o755);
     }
     if !config {
-        keep_old(&to)?;
+        keep_old(held, &to)?;
     }
     mv(&part, &to);
     Ok(format!("homecloud-link written {}", to.display()))
