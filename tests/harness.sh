@@ -113,7 +113,11 @@ agent_held() {
     export RMLINK_TEST_ROOT="$root" RMLINK_TEST_NOW="$now"
     if [ "${HARNESS_CLOSED:-}" = 1 ]; then
         # the reader of its output is gone before it starts
-        { sleep 1; PATH="$root/bin:$PATH" sh -c "$held" rmlink "$agent" "$@" 2>"$root/said"; echo $? > "$root/code"; } | true
+        {
+            sleep 1
+            PATH="$root/bin:$PATH" sh -c "$held" rmlink "$agent" "$@" 2>"$root/said" || c=$?
+            echo "$c" > "$root/code"
+        } | true
         out=$(cat "$root/said")
         c=$(cat "$root/code")
     else
