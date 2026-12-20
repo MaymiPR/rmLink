@@ -36,7 +36,7 @@ before=
 #   inactive while $root/sd/inactive is, restarted $root/sd/nrestarts times, the masks refused while $root/sd/nomask
 #   is there, and anything else done;
 # - pidof (the interface's process, while $root/sd/pid names one), uname (aarch64 unless the file uname says
-#   otherwise), ip (the file ip) and df (a fixed room: the runner's own changes as the cases write their files).
+#   otherwise), ip (the file ip) and df (a fixed room: the runner's own changes between the two runs).
 # BusyBox's shell runs its own applets before any on PATH, so the script's calls of date, pidof, uname, ip and df are
 # rewritten to name the stand-ins. The tablet's /etc and /usr are rewritten where a path starts (not inside
 # "$vellum/etc", which is the folder's own), and so are the boot partitions by name. The last rule undoes /sys/'s
@@ -79,7 +79,12 @@ STAND
     printf '#!/bin/sh\n[ -f "%s/sd/pid" ] && cat "%s/sd/pid"\n' "$root" "$root" > "$root/bin/pidof"
     printf '#!/bin/sh\ncat "%s/uname" 2>/dev/null || echo aarch64\n' "$root" > "$root/bin/uname"
     printf '#!/bin/sh\ncat "%s/ip" 2>/dev/null\nexit 0\n' "$root" > "$root/bin/ip"
-    printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "/dev/root 1000 10 990 1%%%% /"\n' > "$root/bin/df"
+    # the room on the file system, fixed: the runner's own changes between the two runs
+    cat > "$root/bin/df" <<'STAND'
+#!/bin/sh
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "/dev/test 100000000 40000000 60000000 40% /"
+STAND
     chmod +x "$root/bin/"*
     sed -e "1a PATH=\"$root/bin:\$PATH\"" -e "s#date +%s#$root/bin/date +%s#g" -e "s#pidof xochitl#$root/bin/pidof xochitl#g" \
         -e "s#uname -m#$root/bin/uname -m#g" -e "s#ip -4 -o addr#$root/bin/ip -4 -o addr#g" -e "s#df -kP#$root/bin/df -kP#g" \
