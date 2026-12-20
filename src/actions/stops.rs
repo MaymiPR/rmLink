@@ -12,7 +12,7 @@
 mod conf;
 
 use super::Action;
-use crate::safety::{self, Held, Refused, Stopped};
+use crate::safety::{self, Held, Started, Stopped};
 use crate::{say, sys};
 use std::fs;
 use std::io::{Read, Write};
@@ -22,30 +22,37 @@ use std::process::{Command, Stdio};
 pub const ACTIONS: &[Action] = &[
     Action {
         name: "conf-set",
+        words: (2, 2),
         run: conf_set,
     },
     Action {
         name: "conf-restore",
+        words: (1, 1),
         run: conf_restore,
     },
     Action {
         name: "sleep-screen",
+        words: (1, 1),
         run: sleep_screen,
     },
     Action {
         name: "unpair",
+        words: (0, 0),
         run: unpair,
     },
     Action {
         name: "stock",
+        words: (0, 0),
         run: stock,
     },
     Action {
         name: "hashtab-rebuild",
+        words: (0, 0),
         run: hashtab_rebuild,
     },
     Action {
         name: "xovi-debug",
+        words: (0, 0),
         run: xovi_debug,
     },
 ];
@@ -53,8 +60,6 @@ pub const ACTIONS: &[Action] = &[
 const CONF: &str = "/home/root/.config/remarkable/xochitl.conf";
 const BACKUPS: &str = "/home/root/.homecloud/backup";
 const PICTURE: &str = "/home/root/.homecloud/sleep-screen.png";
-const STOCK: &str = "/home/root/xovi/stock";
-const FAILING: &str = "homecloud-link: the interface is failing by itself";
 const NOT_KEPT: &str =
     "homecloud-link: the copy of xochitl.conf could not be kept, so nothing was changed";
 
@@ -62,22 +67,6 @@ const NOT_KEPT: &str =
 fn no(line: &str, code: u8) -> u8 {
     eprintln!("{line}");
     code
-}
-
-/// A guard's refusal, printed as the shell prints it.
-fn refused(r: Refused) -> u8 {
-    no(r.line, r.code)
-}
-
-/// How many words the action takes, checked as the dispatcher checks them.
-fn count(action: &str, words: &[&str], least: usize, most: usize) -> Result<(), u8> {
-    if words.len() < least || words.len() > most {
-        return Err(no(
-            &format!("homecloud-link: {action} takes {least} to {most} words"),
-            2,
-        ));
-    }
-    Ok(())
 }
 
 /// The dispatcher's refusal of a word of the wrong form, before the lock.
@@ -210,61 +199,42 @@ fn prune(backups: &Path) {
     }
 }
 
-/// The steps of link.sh's stop and start that these arms take, in each arm's order. The guard, the stop, the starts
-/// and the start notes are all the safety core's (slice 4): this only puts them in order.
-///
-/// The finer steps on [`Stopped`] (the crash check, the reset, the start through xovi's start, the start with the
-/// second stop, the settle without the mods check, loaded, the stock start) come with slice 4; until then they do
-/// nothing, and [`safety::held`] refuses before any of them is reached.
-struct Ui<'a> {
-    stopped: Option<Stopped<'a>>,
-    crashed: bool,
+/// `steady`, then `guard; stop_ui`: the interface stopped by the safety core, or the exit code of its refusal.
+fn stop(held: &Held) -> Result<Stopped<'_>, u8> {
+    held.stop_ui().map_err(|r| r.report())
 }
 
-impl<'a> Ui<'a> {
-    /// `guard; stop_ui`.
-    fn stop(held: &'a Held) -> Result<Ui<'a>, Refused> {
-        Ok(Ui {
-            stopped: Some(held.stop_ui()?),
-            crashed: false,
-        })
-    }
-    /// `if systemctl is-failed ...; then crashed=" crashed"; fi`: the interface crashed on its way out.
-    fn note_crash(&mut self) {}
-    /// `reset`: the unit's failed state cleared and the start noted, before the link's own start.
-    fn reset(&mut self) {}
-    /// The start through xovi's start, or the plain one (its errors let through), then `started_ui`.
-    fn start_mods(&mut self) {
-        if let Some(s) = self.stopped.take() {
-            let _ = s.start();
-        }
-    }
-    /// `start_ui`: stopped again, the crash check, the reset, the start.
-    fn start_ui(&mut self) {
-        self.start_mods();
-    }
-    /// `settle ui`: running for 15 s with no restart, the mods not judged.
-    fn settle_ui(&mut self) -> bool {
-        false
-    }
-    /// `loaded`: yes, no or none.
-    fn loaded(&self) -> &'static str {
-        "none"
-    }
-    /// The stock start: xovi's own, or the plain one (its errors let through), then `started_ui`.
-    fn start_stock(&mut self, _stock: &Path) {
-        self.start_mods();
-    }
-    /// `systemctl is-active --quiet xochitl.service`.
-    fn running(&self) -> bool {
-        false
-    }
-    fn crashed(&self) -> &'static str {
-        if self.crashed {
-            " crashed"
-        } else {
-            ""
-        }
+// The three steps these arms take that the safety core (slice 4) does not give yet; asked of it as
+// `Stopped::reset`, `Stopped::start_ui` and `Stopped::start_stock`. Until it gives them, the nearest it has, and
+// the harness shows the difference (a reset after the stop, the second stop of start_ui, the stock start).
+
+/// `reset` right after the stop: the failed state cleared and the start noted.
+fn reset(_stopped: &Stopped) {}
+
+/// `start_ui` after the work: stopped again, then started as [`Stopped::start`] starts it.
+fn start_ui(stopped: Stopped) -> Started {
+    stopped.start()
+}
+
+/// The stock start: xovi's own, or the plain one with its errors let through, with no crash check.
+fn start_stock(stopped: Stopped) {
+    stopped.start();
+}
+
+/// The last line of an arm, said once the masks are lifted, then exit 1 if a signal of the trap came meanwhile: the
+/// script's trap waits for the line's `$(loaded)` and then ends the run with 1.
+fn last(held: Held, line: String) -> u8 {
+    let cut = held.go_on().is_err();
+    drop(held);
+    say(&line);
+    u8::from(cut)
+}
+
+fn crashed(s: Started) -> &'static str {
+    if s.crashed {
+        " crashed"
+    } else {
+        ""
     }
 }
 
@@ -308,9 +278,6 @@ fn copy_word(w: &str) -> bool {
 }
 
 fn conf_set(words: &[&str]) -> u8 {
-    if let Err(c) = count("conf-set", words, 2, 2) {
-        return c;
-    }
     if !setting_words(words[0], words[1]) {
         return nope("conf-set");
     }
@@ -318,9 +285,6 @@ fn conf_set(words: &[&str]) -> u8 {
 }
 
 fn conf_restore(words: &[&str]) -> u8 {
-    if let Err(c) = count("conf-restore", words, 1, 1) {
-        return c;
-    }
     if !copy_word(words[0]) {
         return nope("conf-restore");
     }
@@ -338,7 +302,7 @@ enum Change<'w> {
 fn change(what: Change) -> u8 {
     let held = match safety::held() {
         Ok(h) => h,
-        Err(r) => return refused(r),
+        Err(r) => return r.report(),
     };
     let conf = sys::at(CONF);
     let backups = sys::at(BACKUPS);
@@ -381,8 +345,8 @@ fn change(what: Change) -> u8 {
             }
         }
     }
-    if !held.steady() {
-        return no(FAILING, 3);
+    if let Err(r) = held.steady() {
+        return r.report();
     }
     mkdir_p(&backups);
     chmod(&backups, 0o700);
@@ -390,12 +354,15 @@ fn change(what: Change) -> u8 {
         return no(NOT_KEPT, 4);
     };
     let new = with(&conf, ".homecloud");
-    let mut ui = match Ui::stop(&held) {
-        Ok(u) => u,
-        Err(r) => return refused(r),
+    // stop_ui, then the crash check and the reset of link.sh's arm, which the core's start does: nothing between
+    // them calls systemd, so the order the tablet sees is the same
+    let stopped = match stop(&held) {
+        Ok(s) => s,
+        Err(c) => return c,
     };
-    ui.note_crash();
-    ui.reset();
+    if let Err(r) = held.go_on() {
+        return r.report();
+    }
     let mut failed: Option<&str> = None;
     let _ = fs::remove_file(&new);
     // the file as the interface wrote it on its way out, to put back when it does not run with the change
@@ -442,21 +409,31 @@ fn change(what: Change) -> u8 {
         }
     }
     sync();
-    ui.start_mods();
-    let mut started = ui.loaded();
-    if failed.is_none() && !ui.settle_ui() {
-        let mut again = match Ui::stop(&held) {
-            Ok(u) => u,
-            Err(r) => return refused(r),
+    if let Err(r) = held.go_on() {
+        return r.report();
+    }
+    let up = stopped.start();
+    let mut started = held.loaded();
+    if let Err(r) = held.go_on() {
+        return r.report();
+    }
+    let steady = failed.is_some() || held.settle(true);
+    // a signal while it settles ends the run there, the file as it was kept beside it, as the script's trap does
+    if let Err(r) = held.go_on() {
+        return r.report();
+    }
+    if !steady {
+        let again = match stop(&held) {
+            Ok(s) => s,
+            Err(c) => return c,
         };
-        again.reset();
         if cp_p(&before, &new) {
             sync();
             mv(&new, &conf);
         }
         sync();
-        again.start_mods();
-        started = again.loaded();
+        again.start();
+        started = held.loaded();
         failed = Some(
             "the interface did not run steadily with the change, so xochitl.conf was put back as it was",
         );
@@ -476,11 +453,12 @@ fn change(what: Change) -> u8 {
         Change::Set(..) => "conf-set",
         Change::Restore(_) => "conf-restore",
     };
-    say(&format!(
-        "homecloud-link {action} backup={name} mods={started}{}",
-        ui.crashed()
-    ));
-    0
+    let line = format!(
+        "homecloud-link {action} backup={name} mods={}{}",
+        started.as_str(),
+        crashed(up)
+    );
+    last(held, line)
 }
 
 /// The picture from the input, at most 8 MiB, into `<picture>.homecloud`, kept only when its sha256 is `sum`
@@ -510,9 +488,6 @@ fn receive(picture: &Path, sum: &str) -> bool {
 }
 
 fn sleep_screen(words: &[&str]) -> u8 {
-    if let Err(c) = count("sleep-screen", words, 1, 1) {
-        return c;
-    }
     let arg = words[0];
     let sum = arg.len() == 64 && arg.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
     if arg != "reset" && !sum {
@@ -523,7 +498,7 @@ fn sleep_screen(words: &[&str]) -> u8 {
     }
     let held = match safety::held() {
         Ok(h) => h,
-        Err(r) => return refused(r),
+        Err(r) => return r.report(),
     };
     let conf = sys::at(CONF);
     let picture = sys::at(PICTURE);
@@ -532,8 +507,8 @@ fn sleep_screen(words: &[&str]) -> u8 {
     if !conf::lines(&text).contains(&&b"[General]"[..]) {
         return no("homecloud-link: xochitl.conf has no [General] section", 4);
     }
-    if !held.steady() {
-        return no(FAILING, 3);
+    if let Err(r) = held.steady() {
+        return r.report();
     }
     mkdir_p(&backups);
     let part = with(&picture, ".homecloud");
@@ -558,11 +533,14 @@ fn sleep_screen(words: &[&str]) -> u8 {
         return no(NOT_KEPT, 4);
     }
     prune(&backups);
-    let mut ui = match Ui::stop(&held) {
-        Ok(u) => u,
-        Err(r) => return refused(r),
+    let stopped = match stop(&held) {
+        Ok(s) => s,
+        Err(c) => return c,
     };
-    ui.reset();
+    reset(&stopped);
+    if let Err(r) = held.go_on() {
+        return r.report();
+    }
     // the line under [General]: replaced, added at the section's end, or taken away for reset; nothing but that
     // line may differ, and the new picture takes the old one's place only with it
     let now = fs::read(&conf).unwrap_or_default();
@@ -600,7 +578,7 @@ fn sleep_screen(words: &[&str]) -> u8 {
         }
     }
     let _ = fs::remove_file(&before);
-    ui.start_ui();
+    let up = start_ui(stopped);
     if !changed {
         return no(
             "homecloud-link: xochitl.conf did not come out as one changed line, so it stays as it was",
@@ -612,21 +590,18 @@ fn sleep_screen(words: &[&str]) -> u8 {
     } else {
         picture.display().to_string()
     };
-    say(&format!(
+    let line = format!(
         "homecloud-link sleep-screen {shown} {}{}",
-        ui.loaded(),
-        ui.crashed()
-    ));
-    0
+        held.loaded().as_str(),
+        crashed(up)
+    );
+    last(held, line)
 }
 
-fn unpair(words: &[&str]) -> u8 {
-    if let Err(c) = count("unpair", words, 0, 0) {
-        return c;
-    }
+fn unpair(_: &[&str]) -> u8 {
     let held = match safety::held() {
         Ok(h) => h,
-        Err(r) => return refused(r),
+        Err(r) => return r.report(),
     };
     let conf = sys::at(CONF);
     let backups = sys::at(BACKUPS);
@@ -638,19 +613,22 @@ fn unpair(words: &[&str]) -> u8 {
         say("homecloud-link unpaired already");
         return 0;
     }
-    if !held.steady() {
-        return no(FAILING, 3);
+    if let Err(r) = held.steady() {
+        return r.report();
     }
     mkdir_p(&backups);
     if keep_copy(&conf, &backups).is_none() {
         return no(NOT_KEPT, 4);
     }
     prune(&backups);
-    let mut ui = match Ui::stop(&held) {
-        Ok(u) => u,
-        Err(r) => return refused(r),
+    let stopped = match stop(&held) {
+        Ok(s) => s,
+        Err(c) => return c,
     };
-    ui.reset();
+    reset(&stopped);
+    if let Err(r) = held.go_on() {
+        return r.report();
+    }
     // every other line as it was, the file whole before it takes the old one's place; grep -Ev keeping no line
     // fails, and the file stays (a xochitl.conf of the two tokens only is never unpaired)
     let new = with(&conf, ".homecloud");
@@ -667,55 +645,57 @@ fn unpair(words: &[&str]) -> u8 {
     if !changed {
         let _ = fs::remove_file(&new);
     }
-    ui.start_ui();
+    let up = start_ui(stopped);
     if !changed {
         return no(
             "homecloud-link: xochitl.conf could not be written, so it stays as it was",
             4,
         );
     }
-    say(&format!(
+    let line = format!(
         "homecloud-link unpaired {}{}",
-        ui.loaded(),
-        ui.crashed()
-    ));
-    0
+        held.loaded().as_str(),
+        crashed(up)
+    );
+    last(held, line)
 }
 
-fn stock(words: &[&str]) -> u8 {
-    if let Err(c) = count("stock", words, 0, 0) {
-        return c;
-    }
+fn stock(_: &[&str]) -> u8 {
     let held = match safety::held() {
         Ok(h) => h,
-        Err(r) => return refused(r),
+        Err(r) => return r.report(),
     };
-    if !held.steady() {
-        return no(FAILING, 3);
+    if let Err(r) = held.steady() {
+        return r.report();
     }
-    let mut ui = match Ui::stop(&held) {
-        Ok(u) => u,
-        Err(r) => return refused(r),
+    let stopped = match stop(&held) {
+        Ok(s) => s,
+        Err(c) => return c,
     };
-    ui.reset();
-    ui.start_stock(&sys::at(STOCK));
-    let state = if ui.running() { "running" } else { "down" };
-    say(&format!("homecloud-link stock {state}"));
-    0
+    reset(&stopped);
+    if let Err(r) = held.go_on() {
+        return r.report();
+    }
+    start_stock(stopped);
+    let state = if sys::ok("systemctl", &["is-active", "--quiet", "xochitl.service"]) {
+        "running"
+    } else {
+        "down"
+    };
+    last(held, format!("homecloud-link stock {state}"))
 }
 
-fn hashtab_rebuild(words: &[&str]) -> u8 {
+fn hashtab_rebuild(_: &[&str]) -> u8 {
     tool_run(
         "hashtab-rebuild",
-        words,
         "/home/root/xovi/rebuild_hashtable",
         900,
         50,
     )
 }
 
-fn xovi_debug(words: &[&str]) -> u8 {
-    tool_run("xovi-debug", words, "/home/root/xovi/debug", 30, 200)
+fn xovi_debug(_: &[&str]) -> u8 {
+    tool_run("xovi-debug", "/home/root/xovi/debug", 30, 200)
 }
 
 /// The last `n` lines of `bytes`, as `tail -n` gives them.
@@ -749,13 +729,10 @@ fn exit_code(s: std::process::ExitStatus) -> i32 {
 /// hashtab-rebuild and xovi-debug: xovi's tool run with the interface stopped, under the tablet's own `timeout`,
 /// reading no input, its output kept in a file and the last lines of it passed through; then the interface starts
 /// with the mods.
-fn tool_run(action: &str, words: &[&str], tool: &str, limit: u32, lines: usize) -> u8 {
-    if let Err(c) = count(action, words, 0, 0) {
-        return c;
-    }
+fn tool_run(action: &str, tool: &str, limit: u32, lines: usize) -> u8 {
     let held = match safety::held() {
         Ok(h) => h,
-        Err(r) => return refused(r),
+        Err(r) => return r.report(),
     };
     let tool = sys::at(tool);
     if !executable(&tool) {
@@ -765,14 +742,17 @@ fn tool_run(action: &str, words: &[&str], tool: &str, limit: u32, lines: usize) 
             .unwrap_or_default();
         return no(&format!("homecloud-link: the tablet has no {name}"), 6);
     }
-    if !held.steady() {
-        return no(FAILING, 3);
+    if let Err(r) = held.steady() {
+        return r.report();
     }
-    let mut ui = match Ui::stop(&held) {
-        Ok(u) => u,
-        Err(r) => return refused(r),
+    let stopped = match stop(&held) {
+        Ok(s) => s,
+        Err(c) => return c,
     };
-    ui.reset();
+    reset(&stopped);
+    if let Err(r) = held.go_on() {
+        return r.report();
+    }
     let home = sys::at("/home/root/.homecloud");
     let out = home.join(format!("{action}.log"));
     mkdir_p(&home);
@@ -794,15 +774,19 @@ fn tool_run(action: &str, words: &[&str], tool: &str, limit: u32, lines: usize) 
         }
         Err(_) => 1,
     };
+    // a signal while the tool ran ends the run once it is done, its log left, the interface started on the way out
+    if let Err(r) = held.go_on() {
+        return r.report();
+    }
     pass(tail(&fs::read(&out).unwrap_or_default(), lines));
     let _ = fs::remove_file(&out);
-    ui.start_ui();
-    say(&format!(
+    let up = start_ui(stopped);
+    let line = format!(
         "homecloud-link {action} code={code} {}{}",
-        ui.loaded(),
-        ui.crashed()
-    ));
-    0
+        held.loaded().as_str(),
+        crashed(up)
+    );
+    last(held, line)
 }
 
 #[cfg(test)]
@@ -829,9 +813,9 @@ mod tests {
     }
 
     #[test]
-    fn until_slice_4_every_action_refuses_before_it_changes_anything() {
-        assert_eq!(stock(&[]), Refused::NOT_YET.code);
-        assert_eq!(stock(&["x"]), 2);
+    fn without_the_lock_every_action_refuses_before_it_changes_anything() {
+        // run by the test, not by the link's script: the lock is not the parent's, so nothing is touched
+        assert_eq!(stock(&[]), safety::Refused::BUSY.code);
         assert_eq!(conf_set(&["General", "devicetoken"]), 2);
         assert_eq!(sleep_screen(&["picture"]), 2);
     }

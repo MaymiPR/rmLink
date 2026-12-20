@@ -1,11 +1,10 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # $root, $now, $agent and $failed are the harness's
 # Sourced by tests/harness.sh: slice 6, the set-up its cases share; the cases are in the files 6-<action>.sh after it.
-# Uses the harness's fresh, $root, $now and $agent.
+# Uses the harness's fresh, cut_off, $root, $now and $agent.
 #
-# fresh6 is fresh with the interface and its guard in the test folder too: stand-ins for systemctl and pidof, a sleep
-# that waits for nothing and a clock frozen at $now in every form, and the script's calls of them rewritten to name
-# the stand-ins (BusyBox's shell runs its own date, sleep and pidof before any on PATH); /etc/systemd/system, where
-# the crash guard looks for the units' own files, moves into the folder too.
+# fresh6 is fresh with a fuller interface: its own stand-ins for systemctl and pidof in place of the harness's, and a
+# clock frozen at $now in every form, the script's `date -u` rewritten to name it (the copies of xochitl.conf are
+# named by it). Waits (`sleep 1`) are real on both sides, as in the harness.
 #
 # The interface's stand-in keeps its state in the folder's ui/: active (it runs), failed (its unit failed), nrestarts
 # (systemd's restarts since its start), breaks (how many of the next starts fail), flaky (its restarts grow while it
@@ -54,11 +53,8 @@ STAND
 #!/bin/sh
 [ "\$1" = xochitl ] && [ -f "$root/ui/active" ] && echo 4242
 STAND
-    printf '#!/bin/sh\n' > "$root/bin/sleep"
-    chmod +x "$root/bin/systemctl" "$root/bin/pidof" "$root/bin/sleep"
-    sed -i -e "s#date -u +#$root/bin/date -u +#g" -e "s#^\( *\)sleep 1\$#\1$root/bin/sleep 1#" \
-        -e "s#\$(pidof xochitl)#\$($root/bin/pidof xochitl)#g" -e "s#/etc/systemd/system#$root/etc/systemd/system#g" \
-        "$root/link.sh"
+    chmod +x "$root/bin/systemctl" "$root/bin/pidof"
+    sed -i -e "s#date -u +#$root/bin/date -u +#g" "$root/link.sh"
 }
 
 # What a run left in the test folder, one line a path: its kind and mode, and for a file the sum of its content with
@@ -78,40 +74,59 @@ effect() {
         done
     )
 }
-# The same as `same`, for an action that writes: the case's set-up runs in two fresh folders, the script in one and
-# rmlink in the other, each with the case's input (a file, else none), and what they print, their exit codes, what
-# they leave on disk and the order of their calls to systemctl and xovi must all be the same. The folder's own path is
-# taken out of what they print.
+# What a run cut off by KILL left: as `effect`, but the files that name the run that held them (the masks' owner and
+# the start notes) by name only, and without the lock (the script killed leaves its own; rmlink's script, the
+# harness's stand-in, lets its go) and the stopped marker (which link.sh at the pinned commit does not write)
+effect_of() {
+    if [ "$1" = KILL ]; then
+        effect | sed 's#^\(\./run/homecloud-link\.[a-z.]*\) .*#\1#' |
+            grep -v -e '^\./run/homecloud-link\.stopped$' -e '^\./run/homecloud-link\.lock$' || true
+    else
+        effect
+    fi
+}
+# The same as `same_held`, for an action that writes: the case's set-up runs once and is copied, link.sh runs on the
+# folder and rmlink, run by the harness's stand-in for the script that took the lock, on the copy put in its place,
+# each with the case's input (a file, else none), and with $CUT set cut off as `cut_off` cuts. What they print, their
+# exit codes, every file they leave and the order of their calls to systemctl and xovi must all be the same.
 input=
 same_effect() { # name, set-up function, action words...
-    local name=$1 setup=$2 shell_out agent_out shell_code=0 agent_code=0 shell_root shell_disk shell_calls
+    local name=$1 setup=$2 shell_out agent_out shell_code=0 agent_code=0 shell_disk shell_calls
     shift 2
     fresh6
     "$setup"
-    shell_out=$(SSH_ORIGINAL_COMMAND="$*" sh "$root/link.sh" rmfakecloud-link-test 2>&1 < "${input:-/dev/null}") || shell_code=$?
-    shell_out=$(printf '%s' "$shell_out" | sed "s#$root##g")
-    shell_disk=$(effect)
-    shell_calls=$(sed "s#$root##g" "$root/calls")
-    shell_root=$root
-    root=
-    fresh6
-    "$setup"
-    agent_out=$(RMLINK_TEST_ROOT="$root" RMLINK_TEST_NOW="$now" PATH="$root/bin:$PATH" "$agent" "$@" 2>&1 < "${input:-/dev/null}") ||
-        agent_code=$?
-    agent_out=$(printf '%s' "$agent_out" | sed "s#$root##g")
-    if [ "$shell_out" = "$agent_out" ] && [ "$shell_code" = "$agent_code" ] && [ "$shell_disk" = "$(effect)" ] &&
-        [ "$shell_calls" = "$(sed "s#$root##g" "$root/calls")" ]; then
+    rm -rf "$root.copy"
+    cp -a "$root" "$root.copy"
+    shell_out=$(SSH_ORIGINAL_COMMAND="$*" cut_off sh "$root/link.sh" rmfakecloud-link-test 2>&1 < "${input:-/dev/null}") ||
+        shell_code=$?
+    # what a killed run started goes on for a moment (a tool of xovi's): its end is waited for
+    [ "${CUT:-}" != KILL ] || sleep 5
+    shell_disk=$(effect_of "${CUT:-}")
+    shell_calls=$(cat "$root/calls")
+    chmod -R u+w "$root"
+    rm -rf "$root"
+    mv "$root.copy" "$root"
+    # shellcheck disable=SC2016 # the stand-in's own $$ and $@
+    agent_out=$(RMLINK_TEST_ROOT="$root" RMLINK_TEST_NOW="$now" PATH="$root/bin:$PATH" cut_off sh -c '
+        echo "$$ $(cat "$RMLINK_TEST_ROOT/proc/sys/kernel/random/boot_id") $(sed "s/.*) //" /proc/$$/stat | cut -d" " -f20)" \
+            > "$RMLINK_TEST_ROOT/run/homecloud-link.lock"
+        "$@"
+        c=$?
+        rm -f "$RMLINK_TEST_ROOT/run/homecloud-link.lock"
+        exit $c' rmlink "$agent" "$@" 2>&1 < "${input:-/dev/null}") || agent_code=$?
+    [ "${CUT:-}" != KILL ] || sleep 5
+    if [ "$shell_out" = "$agent_out" ] && [ "$shell_code" = "$agent_code" ] && [ "$shell_disk" = "$(effect_of "${CUT:-}")" ] &&
+        [ "$shell_calls" = "$(cat "$root/calls")" ]; then
         echo "same: $name: ($agent_code) $(printf '%s' "$agent_out" | tail -n 1)"
     else
         echo "DIFFERENT: $name"
         echo "  link.sh ($shell_code): $shell_out"
         echo "  rmlink  ($agent_code): $agent_out"
-        diff <(echo "$shell_disk") <(effect) | sed 's/^/  disk /' || true
-        diff <(echo "$shell_calls") <(sed "s#$root##g" "$root/calls") | sed 's/^/  calls /' || true
+        diff <(echo "$shell_disk") <(effect_of "${CUT:-}") | sed 's/^/  disk /' || true
+        diff <(echo "$shell_calls") <(cat "$root/calls") | sed 's/^/  calls /' || true
         failed=1
     fi
-    chmod -R u+w "$shell_root" "$root"
-    rm -rf "$shell_root"
+    chmod -R u+w "$root"
     input=
 }
 
