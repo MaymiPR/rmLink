@@ -58,19 +58,23 @@ held_left() {
 }
 # an action under the lock, its output compared byte for byte (tar_same), its errors, exit code and what it left:
 # both sides start from the same test folder, and rmlink runs under a stand-in script that holds the lock, as
-# same_held runs it. GROW, when set, is a file that grows while the action runs.
+# same_held runs it. GROW, when set, is a file that grows while the action runs; BEFORE, a command run on each side
+# after the folder is copied (a file made unreadable cannot be copied), and AFTER, one run at the end. The folder is copied by the system's own cp,
+# which keeps every time (BusyBox's, first on PATH, does not keep a link's).
 bytes_held() { # name, action words...
     local name=$1 shell_code=0 agent_code=0 shell_left agent_left w
     shift
     rm -rf "$root.copy" "$root.o"
     mkdir -p "$root.o"
-    cp -a "$root" "$root.copy"
+    command -p cp -a "$root" "$root.copy"
+    eval "${BEFORE:-}"
     [ -z "${GROW:-}" ] || { ( for _ in $(seq 40); do head -c 65536 /dev/urandom >> "$GROW"; done ) & w=$!; }
     SSH_ORIGINAL_COMMAND="$*" sh "$root/link.sh" rmfakecloud-link-test < /dev/null > "$root.o/shell.out" 2> "$root.o/shell.err" || shell_code=$?
     [ -z "${GROW:-}" ] || wait "$w"
     shell_left=$(held_left)
     rm -rf "$root"
     mv "$root.copy" "$root"
+    eval "${BEFORE:-}"
     [ -z "${GROW:-}" ] || { ( for _ in $(seq 40); do head -c 65536 /dev/urandom >> "$GROW"; done ) & w=$!; }
     # shellcheck disable=SC2016 # the stand-in's own $$ and $@
     RMLINK_TEST_ROOT="$root" RMLINK_TEST_NOW="$now" PATH="$root/bin:$PATH" sh -c '
@@ -97,5 +101,6 @@ bytes_held() { # name, action words...
         echo "  rmlink  ($agent_code): $(wc -c < "$root.o/agent.out") bytes, said: $(cat "$root.o/agent.err"), left: $agent_left"
         failed=1
     fi
+    eval "${AFTER:-}"
     rm -rf "$root.o"
 }

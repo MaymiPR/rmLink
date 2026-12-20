@@ -41,9 +41,12 @@ settings '[General]\na=1\n'
 ln -sf /dev/full "$root/home/root/.homecloud/send/xochitl.conf"
 bytes_held "backup when the copy cannot be written (a full disk)" backup
 rm -f "$root/home/root/.homecloud/send/xochitl.conf"
-chmod 000 "$root/home/root/.local/share/remarkable/xochitl/0a1b-uuid/page.rm"
+# shellcheck disable=SC2016 # run by bytes_held, on each side's folder
+BEFORE='chmod 000 "$root/home/root/.local/share/remarkable/xochitl/0a1b-uuid/page.rm"'
+# shellcheck disable=SC2016 # the same
+AFTER='chmod 644 "$root/home/root/.local/share/remarkable/xochitl/0a1b-uuid/page.rm"'
 bytes_held "backup of a document it cannot read" backup
-chmod 644 "$root/home/root/.local/share/remarkable/xochitl/0a1b-uuid/page.rm"
+BEFORE='' AFTER=''
 GROW="$root/home/root/.local/share/remarkable/xochitl/0a1b-uuid/page.rm"
 bytes_held "backup of a document that grows while it is read" backup
 GROW=
