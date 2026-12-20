@@ -59,15 +59,15 @@ cut_w() { # not `cut`, which would hide the command of that name from every case
 }
 fresh_w
 echo old >"$H/notes/hello.txt"
-input put-half '%s\n%01000d' "@H@/notes/hello.txt" 0
+input_w put-half '%s\n%01000d' "@H@/notes/hello.txt" 0
 cut_w "files-put killed mid-write: the old file stays, the part is left" KILL put-half files-put 2000 replace
 cut_w "files-put, the link dropped mid-write (TERM): the old file stays, no part" TERM put-half files-put 2000 replace
-input put-next '%s\nhello\n' "@H@/notes/hello.txt"
+input_w put-next '%s\nhello\n' "@H@/notes/hello.txt"
 : >"$H/notes/.homecloud-upload.99999"
 same_w "files-put after a killed one removes its part" put-next files-put 6 replace
 fresh_w
 xovi_dir
 echo old >"$H/xovi/exthome/qt-resource-rebuilder/homecloud-3.29.qmd"
-input half '%01000d' 0
+input_w half '%01000d' 0
 cut_w "patch killed mid-write: the old one stays" KILL half patch homecloud-3.29.qmd "$(sum hello)"
 cut_w "patch, the link dropped mid-write (TERM): the old one stays" TERM half patch homecloud-3.29.qmd "$(sum hello)"

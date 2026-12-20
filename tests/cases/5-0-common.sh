@@ -6,7 +6,7 @@
 # lists.
 
 inputs=$(mktemp -d)
-input() { # name, then its bytes (printf's format and arguments)
+input_w() { # name, then its bytes (printf's format and arguments)
     local f="$inputs/$1"
     shift
     # shellcheck disable=SC2059 # the format is the caller's
@@ -103,10 +103,10 @@ trial_open() {
     cat "$root/proc/sys/kernel/random/boot_id" >"$H/.homecloud/trial/open"
 }
 
-input hello 'hello\n'
-input empty ''
-input big '%070000d' 0
-input mib '%01048577d' 0
-input one-mib '%01048576d' 0
-input put-big '%s\n%070000d' "@H@/notes/big" 0
-input put-empty '%s\n' "@H@/notes/empty"
+input_w hello 'hello\n'
+input_w empty ''
+input_w big '%070000d' 0
+input_w mib '%01048577d' 0
+input_w one-mib '%01048576d' 0
+input_w put-big '%s\n%070000d' "@H@/notes/big" 0
+input_w put-empty '%s\n' "@H@/notes/empty"
