@@ -90,7 +90,7 @@ fn journal(format: &str, boot: bool) -> String {
 
 /// The interface's starts in the last 10 minutes (the more of the link's own notes and the journal's, of this boot
 /// only with `boot`) and the seconds until fewer than 2 remain (at least 1 while 2 or more do), as the script's
-/// `recent` and `clear_in` count them.
+/// `recent` and `clear_in` count them. `facts` counts this boot's; Vellum's state counts the journal's whole.
 pub fn starts(now: i64, boot: bool) -> (usize, i64) {
     let notes = Starts::read(&sys::at(state::STARTS));
     let ours = notes.since(now - 600);

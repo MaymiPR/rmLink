@@ -35,9 +35,9 @@ server gone) ends it with exit code 1, and it writes nothing more.
 ### The read-only actions
 
 Each prints what the arm of the same name in `tablet/link.sh` prints, with its exit code, and the harness proves it
-on the same test folder. They run beside anything, with no lock, and write nothing, except `guard`, which removes
-the marker it reports. They take no words, except the three that take `state` or `status`; any other count of words
-ends with `homecloud-link: ACTION takes 0 to 0 words` and exit code 2.
+on the same test folder. They run beside anything, with no lock, and write nothing. They take no words, except the three
+that take `state` or `status`; any other count of words ends with `homecloud-link: ACTION takes 0 to 0 words` (or
+`1 to 1`) and exit code 2. `guard` joins them once the safety core's `alive` (slice 4) is on main.
 
 | Action | Words | Last line, and the lines before it |
 |---|---|---|
@@ -50,7 +50,6 @@ ends with `homecloud-link: ACTION takes 0 to 0 words` and exit code 2.
 | `pieces` | none | `homecloud-link pieces homecloud= pairing= rmobsidian= rmpaprika= sidebar= installer= tripletap= converter= proxyrs= tripletaprs= keepawake= tailscale=` |
 | `configs` | none | `homecloud-link configs homecloud=<address>,<token's sha256> rmobsidian=... rmpaprika=...`, `none` for what is not there |
 | `clients` | none | `homecloud-link clients <sha256>\|none <sha256>\|none <sha256>\|none` |
-| `guard` | none | `homecloud-link guard none\|cleared\|held` |
 | `steady` | none | `homecloud-link steady`, or exit code 3 when the interface fails by itself |
 | `vellum-state` | none | `homecloud-link vellum-state present=no`, or `present=yes os= osver= arch= machine= reenable= stale=` followed by `repo`, `key`, `snapshot`, `homecloud-link starts`, `installed`, `world` and `file` lines |
 | `vellum-log` | none | the last 200 lines of the last Vellum run, then `homecloud-link vellum-log running=yes\|no code=<n>\|none` |
@@ -68,7 +67,6 @@ Where rmlink differs from the script, on purpose:
   the exit code is 1 in both.
 - `vellum-state` and `vellum-log` do not move the Vellum unit's files out of Vellum's folder, as the script's
   `vmoved` does for a dispatcher older than 78: the server's floor is above it.
-- `guard` never meets the file of a dead run: the script clears such masks itself before it hands any action over.
 
 A word that is not plain (letters, digits and `._/:+,-`, not starting with `-`, at most 256 bytes; a comma only in
 the second word of `vellum-del` and `link-keys-drop`) ends with `homecloud-link: not a word of the link`, more than

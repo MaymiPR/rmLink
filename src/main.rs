@@ -2,8 +2,11 @@
 //! (`tablet/link.sh` in rmfakecloud-rs) checks this program by its sha256 and hands it the actions it no longer runs
 //! itself. Every line it prints for the server is in docs/INTERFACE.md.
 
+mod actions;
 mod facts;
-mod read;
+// the guards slices 5 to 9 call; slice 4 fills them in and uses them first
+#[allow(dead_code)]
+mod safety;
 mod state;
 mod sys;
 
@@ -15,10 +18,6 @@ const USAGE: &str = "usage: rmlink <action> [words]
   self-test   rmlink ok <version> <sha256 of this program>
   facts       the battery, the clock, the room under /home/root and the interface's recent starts
   version     print the version
-
-  and the link's read-only actions: token, installed, templates, program, tripletap-version, system, pieces,
-  configs, clients, guard, steady, vellum-state, vellum-log, os-state, files-list, replaced-list, conf-read,
-  tailscale-setup state, tailnet-ssh state, keepawake status
 
 rmlink is run by the tablet link's script, not by hand. docs/INTERFACE.md lists its actions.";
 
@@ -61,10 +60,21 @@ fn self_test() -> Result<String, String> {
 
 /// One line to the output. The server may have gone (a dropped link closes the output): then the program ends at
 /// once with exit code 1, as on TERM, and writes nothing more.
-fn say(line: &str) {
+pub fn say(line: &str) {
     use std::io::Write;
     let mut out = std::io::stdout().lock();
     if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+        std::process::exit(1);
+    }
+}
+
+/// Bytes to the output as they are (a file, an archive, a file name that is not UTF-8), with the rule of [`say`]: a
+/// closed output ends the program at once with exit code 1.
+#[allow(dead_code)]
+pub fn say_bytes(bytes: &[u8]) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    if out.write_all(bytes).and_then(|()| out.flush()).is_err() {
         std::process::exit(1);
     }
 }
@@ -80,10 +90,6 @@ fn main() -> ExitCode {
             eprintln!("{e}");
             return ExitCode::from(2);
         }
-    }
-    let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    if let Some(code) = read::run(&words) {
-        return ExitCode::from(code);
     }
     match args
         .iter()
@@ -112,6 +118,15 @@ fn main() -> ExitCode {
         ["help" | "--help" | "-h"] => {
             say(USAGE);
             ExitCode::SUCCESS
+        }
+        [name, words @ ..] if actions::find(name).is_some() => {
+            let action = actions::find(name).unwrap();
+            let (least, most) = action.words;
+            if words.len() < least || words.len() > most {
+                eprintln!("homecloud-link: {name} takes {least} to {most} words");
+                return ExitCode::from(2);
+            }
+            ExitCode::from((action.run)(words))
         }
         _ => {
             eprintln!("homecloud-link: not an action of the link");

@@ -4,8 +4,8 @@
 # run's artifacts.
 # Trigger: pull requests, once a week (for advisories published since the last change), and by hand. On a pull
 # request that changes only documents the build jobs skip themselves, so they can be required checks.
-# Runners: ubuntu-24.04. The cross C compilers come from Ubuntu's own packages (the linker, and any C code a
-# dependency may build).
+# Runners: ubuntu-24.04. The tablet binaries are made by scripts/build.sh with the Rust version it names and Rust's own
+# linker, so the same commit gives the same bytes anywhere.
 # Does not: publish anything (release.yml does, on a version tag), or lint documents (lint.yml does).
 name: CI
 
@@ -173,12 +173,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Rust stable with the musl targets, and the cross compilers
+      - name: The pinned Rust with the musl targets
         run: |
-          rustup toolchain install stable --profile minimal && rustup default stable
-          rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
+          T=$(sed -n 's/^TOOLCHAIN=//p' scripts/build.sh)
+          rustup toolchain install "$T" --profile minimal --target aarch64-unknown-linux-musl,armv7-unknown-linux-musleabihf
+          rustup default "$T"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
         with:

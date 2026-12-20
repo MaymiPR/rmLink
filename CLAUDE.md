@@ -16,11 +16,17 @@ scripts/build.sh   the static aarch64 and armv7 binaries into dist/, with SHA256
 
 ## Where things are
 
-- `src/main.rs`: the actions and their words; `src/facts.rs`: `facts`; `src/state.rs`: the files on disk the
-  script shares; `src/sys.rs`: the tablet's paths, tools and clock (moved into a test folder by the `harness`
-  feature only).
-- `tests/harness.sh`: runs the pinned `link.sh` and rmlink on the same test folder and compares them;
-  `tests/link.sh.pin`: the rmfakecloud-rs commit and the sha256 of its `tablet/link.sh`.
+- `src/main.rs`: the words of the link and `main`'s own actions (`self-test`, `facts`, `version`, `help`).
+- `src/actions/`: every other action, one file per slice of the plan, each with its own `ACTIONS` table, which
+  `src/actions/mod.rs` lists (its header names each file's slice and owner). A slice edits only its own file.
+- `src/safety.rs`: the safety core (slice 4): the only code that writes the lock, the masks' owner, the start
+  notes and the stopped marker, or stops and starts the interface. Every write checks `safety::held()` first.
+  `src/state.rs` (the parsing of those files) belongs to it.
+- `src/facts.rs`: `facts`; `src/sys.rs`: the tablet's paths, tools and clock (moved into a test folder by the
+  `harness` feature only). A helper two slices need goes into `sys.rs` in a small pull request of its own.
+- `tests/harness.sh`: runs the pinned `link.sh` and rmlink on the same test folder and compares them; the cases
+  are in `tests/cases/`, one file each, `<slice>-<what>.sh`. `tests/link.sh.pin`: the rmfakecloud-rs commit and
+  the sha256 of its `tablet/link.sh`.
 - `docs/INTERFACE.md`: every action, its words, its last line and exit code; the contract with the server.
 
 ## Rules

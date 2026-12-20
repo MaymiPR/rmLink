@@ -1,12 +1,19 @@
-//! The read-only actions (slice 2): what the server reads of the tablet, beside anything and with no lock. Each prints
-//! what the arm of the same name in `tablet/link.sh` prints, byte for byte, with its exit code, and each is proven
-//! against that arm by the harness. They write nothing, except `guard`, which removes the marker it reports, as the
-//! script does. Where the script's way of reading something has a quirk, it is kept here and said where it is.
+//! Slice 2: the read-only actions (`system`, `pieces`, `configs`, `clients`, `guard`, `steady`, `vellum-state`,
+//! `vellum-log`, `os-state`, `files-list`, `replaced-list`, `conf-read`, `templates`, `program`, `installed`, `token`,
+//! `tripletap-version` and the `state` forms of Keep awake, Tailscale and Tailnet SSH). They write nothing.
+//!
+//! Only this slice edits this file. Its actions go in `ACTIONS`; helpers it alone needs go here too (or in a
+//! submodule `src/actions/reads/`). Anything that touches the lock, the start notes, the crash guard's masks or the
+//! stopped marker goes through [`crate::safety`], never code of its own.
+//!
+//! Each prints what the arm of the same name in `tablet/link.sh` prints, byte for byte, with its exit code, and each
+//! is proven against that arm by the harness (`tests/cases/2-*.sh`). Where the script's way of reading something has
+//! a quirk, it is kept here and said where it is. `guard` joins once the safety core's `alive` (slice 4) is on main.
 
+use super::Action;
 use crate::{facts, sys};
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const CONF: &str = "/home/root/.config/remarkable/xochitl.conf";
@@ -24,75 +31,55 @@ const TS: &str = "/home/root/.homecloud/tailscale";
 const TSHOOK: &str = "/home/root/xovi/scripts/post-start/homecloud-tailscale.sh";
 const ETC_UNITS: &str = "/etc/systemd/system";
 const TSUNIT: &str = "homecloud-tailscaled.service";
-const OWNER: &str = "/run/homecloud-link.guard";
 const JOURNAL: &str = "/home/root/.homecloud/swap.journal";
 const SSH_HOOK: &str = "/home/root/xovi/scripts/post-start/homecloud-ssh.sh";
 
-/// The actions that take no words.
-const NO_WORDS: &[&str] = &[
-    "token",
-    "installed",
-    "templates",
-    "program",
-    "tripletap-version",
-    "system",
-    "pieces",
-    "configs",
-    "clients",
-    "guard",
-    "steady",
-    "vellum-state",
-    "vellum-log",
-    "os-state",
-    "files-list",
-    "replaced-list",
-    "conf-read",
+pub const ACTIONS: &[Action] = &[
+    Action { name: "token", run: |w| none(w, "token", token) },
+    Action { name: "installed", run: |w| none(w, "installed", installed) },
+    Action { name: "templates", run: |w| none(w, "templates", templates) },
+    Action { name: "program", run: |w| none(w, "program", program) },
+    Action { name: "tripletap-version", run: |w| none(w, "tripletap-version", tripletap_version) },
+    Action { name: "system", run: |w| none(w, "system", system) },
+    Action { name: "pieces", run: |w| none(w, "pieces", pieces) },
+    Action { name: "configs", run: |w| none(w, "configs", configs) },
+    Action { name: "clients", run: |w| none(w, "clients", clients) },
+    Action { name: "steady", run: |w| none(w, "steady", steady) },
+    Action { name: "vellum-state", run: |w| none(w, "vellum-state", vellum_state) },
+    Action { name: "vellum-log", run: |w| none(w, "vellum-log", vellum_log) },
+    Action { name: "os-state", run: |w| none(w, "os-state", os_state) },
+    Action { name: "files-list", run: |w| none(w, "files-list", || files_list(&mut std::io::stdin().lock())) },
+    Action { name: "replaced-list", run: |w| none(w, "replaced-list", replaced_list) },
+    Action { name: "conf-read", run: |w| none(w, "conf-read", conf_read) },
+    Action { name: "tailscale-setup", run: |w| one(w, "tailscale-setup", "state", tailscale_state) },
+    Action { name: "tailnet-ssh", run: |w| one(w, "tailnet-ssh", "state", tailnet_ssh_state) },
+    Action { name: "keepawake", run: |w| one(w, "keepawake", "status", keepawake_status) },
 ];
 
-/// Runs a read-only action, and gives its exit code; None when the words are not one of them.
-pub fn run(words: &[&str]) -> Option<u8> {
-    Some(match words {
-        ["token"] => token(),
-        ["installed"] => installed(),
-        ["templates"] => templates(),
-        ["program"] => program(),
-        ["tripletap-version"] => tripletap_version(),
-        ["system"] => system(),
-        ["pieces"] => pieces(),
-        ["configs"] => configs(),
-        ["clients"] => clients(),
-        ["guard"] => guard(),
-        ["steady"] => steady(),
-        ["vellum-state"] => vellum_state(),
-        ["vellum-log"] => vellum_log(),
-        ["os-state"] => os_state(),
-        ["files-list"] => files_list(&mut std::io::stdin().lock()),
-        ["replaced-list"] => replaced_list(),
-        ["conf-read"] => conf_read(),
-        ["tailscale-setup", "state"] => tailscale_state(),
-        ["tailnet-ssh", "state"] => tailnet_ssh_state(),
-        ["keepawake", "status"] => keepawake_status(),
-        [action, ..] if NO_WORDS.contains(action) => {
-            eprintln!("homecloud-link: {action} takes 0 to 0 words");
-            2
-        }
-        _ => return None,
-    })
+/// An action of no words, refused with the script's line when it is given some.
+fn none(words: &[&str], name: &str, run: impl FnOnce() -> u8) -> u8 {
+    if words.is_empty() {
+        run()
+    } else {
+        fail(&format!("homecloud-link: {name} takes 0 to 0 words"), 2)
+    }
+}
+
+/// An action of one word whose read-only form is this slice's (`state`, `status`); its other words write, and are
+/// the slices' that port them (the script runs them until then and never hands them here).
+fn one(words: &[&str], name: &str, read: &str, run: impl FnOnce() -> u8) -> u8 {
+    match words {
+        [w] if *w == read => run(),
+        [_] => fail(&format!("rmlink: {name} {} is not this program's yet", words[0]), 2),
+        _ => fail(&format!("homecloud-link: {name} takes 1 to 1 words"), 2),
+    }
 }
 
 // ---- reading, as the shell's tools read ----
 
 /// The output's one line: the bytes and a line break.
 fn say(line: &[u8]) {
-    raw(&[line, b"\n"].concat());
-}
-
-/// Bytes to the output as they are. A closed output ends the program with exit code 1, saying nothing.
-fn raw(bytes: &[u8]) {
-    let mut out = std::io::stdout().lock();
-    if out.write_all(bytes).and_then(|()| out.flush()).is_err() {
-        std::process::exit(1);
-    }
+    crate::say_bytes(&[line, b"\n"].concat());
 }
 
 fn fail(message: &str, code: u8) -> u8 {
@@ -161,16 +148,14 @@ fn sum_or_none(path: &str) -> String {
 fn said(tool: impl AsRef<OsStr>, args: &[&str]) -> Vec<u8> {
     let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
     chomp(
-        sys::output(tool.as_ref(), &args)
-            .map(|(o, _)| o)
-            .unwrap_or_default(),
+        sys::output(tool.as_ref(), &args).0,
     )
 }
 
 /// Whether a program ends with exit code 0.
 fn ok(tool: &str, args: &[&str]) -> bool {
     let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-    sys::output(tool.as_ref(), &args).is_some_and(|(_, ok)| ok)
+    sys::output(tool.as_ref(), &args).1 == 0
 }
 
 fn uname() -> Vec<u8> {
@@ -306,7 +291,7 @@ fn templates() -> u8 {
         args.extend(names.iter().map(|n| sys::path_of(n)));
     }
     let args: Vec<&OsStr> = args.iter().map(|a| a.as_os_str()).collect();
-    sys::through("tar".as_ref(), &args, Some(&dir))
+    sys::call("tar".as_ref(), &args, sys::To::Both, Some(&dir)) as u8
 }
 
 /// `program`: the interface's program, as `cat` gives it.
@@ -376,13 +361,10 @@ fn ts_up() -> &'static str {
         sys::executable(&v).then_some(v)
     });
     let Some(cli) = cli else { return "none" };
-    let out = sys::output_within(
-        "10",
+    let out = sys::output_within(10,
         cli.as_os_str(),
         &["status".as_ref(), "--json".as_ref()],
-    )
-    .map(|(o, _)| o)
-    .unwrap_or_default();
+    ).0;
     if lines(&out).iter().any(|l| backend_running(l)) {
         "up"
     } else {
@@ -443,8 +425,8 @@ fn system() -> u8 {
     } else {
         String::new()
     };
-    let running: &[u8] = match sys::output("pidof".as_ref(), &["xochitl".as_ref()]) {
-        Some((p, true)) => {
+    let running: &[u8] = match sys::output("pidof".as_ref(), &["xochitl"]) {
+        (p, 0) => {
             let p = String::from_utf8_lossy(&chomp(p)).into_owned();
             let maps = std::fs::read(sys::at(&format!("/proc/{p}/maps"))).unwrap_or_default();
             if maps.windows(4).any(|w| w == b"xovi") {
@@ -532,9 +514,7 @@ fn apk_version(db: &[u8], name: &[u8]) -> Vec<u8> {
 /// The script's `rs_said`: a Rust tool's version from its status line (which only reads), "+repair" when the line
 /// says repair=needed, unknown when it says no version.
 fn rs_said(program: &Path, name: &str) -> Vec<u8> {
-    let out = sys::output_within("10", program.as_os_str(), &["status".as_ref()])
-        .map(|(o, _)| o)
-        .unwrap_or_default();
+    let out = sys::output_within(10, program.as_os_str(), &["status".as_ref()]).0;
     let head = format!("{name} status ");
     let line = lines(&out)
         .into_iter()
@@ -710,56 +690,6 @@ fn clients() -> u8 {
     0
 }
 
-/// The script's `alive`: whether the run a file names (process id, boot id, start time) still goes. The start time
-/// is read from the system's own /proc, as the script reads it, in a harness build too.
-fn alive(file: &Path) -> bool {
-    let text = std::fs::read(file).unwrap_or_default();
-    let w: Vec<&[u8]> = text
-        .split(|c| matches!(c, b' ' | b'\t' | b'\n'))
-        .filter(|w| !w.is_empty())
-        .collect();
-    let boot = chomp(std::fs::read(sys::at("/proc/sys/kernel/random/boot_id")).unwrap_or_default());
-    let (Some(pid), Some(b), Some(t)) = (w.first(), w.get(1), w.get(2)) else {
-        return false;
-    };
-    *b == boot.as_slice() && start_time(pid) == *t
-}
-
-/// Field 22 of /proc/PID/stat, as `sed 's/.*) //' | cut -d' ' -f20` takes it.
-fn start_time(pid: &[u8]) -> Vec<u8> {
-    let path = [b"/proc/".as_slice(), pid, b"/stat"].concat();
-    let stat = chomp(std::fs::read(sys::path_of(&path)).unwrap_or_default());
-    let rest = match stat.windows(2).rposition(|w| w == b") ") {
-        Some(i) => &stat[i + 2..],
-        None => &stat[..],
-    };
-    if !rest.contains(&b' ') {
-        return rest.to_vec();
-    }
-    rest.split(|&c| c == b' ')
-        .nth(19)
-        .unwrap_or_default()
-        .to_vec()
-}
-
-/// `guard`: whether masks of the units that reboot the tablet were left behind: cleared just now (the marker the
-/// clean-up of a dead run leaves, removed once said), held by a run still going, or none. The script clears a dead
-/// run's masks itself before any action runs, so a dead run's file never reaches this program.
-fn guard() -> u8 {
-    let owner = sys::at(OWNER);
-    let cleared = sys::at(&format!("{OWNER}.cleared"));
-    let left = if cleared.is_file() {
-        let _ = std::fs::remove_file(&cleared);
-        "cleared"
-    } else if owner.is_file() && alive(&owner) {
-        "held"
-    } else {
-        "none"
-    };
-    say(format!("homecloud-link guard {left}").as_bytes());
-    0
-}
-
 /// `steady`: whether the interface runs without failing by itself.
 fn steady() -> u8 {
     let failing = || fail("homecloud-link: the interface is failing by itself", 3);
@@ -800,7 +730,7 @@ fn vellum_log() -> u8 {
         &["is-active", "--quiet", "homecloud-vellum.service"],
     );
     if let Some(b) = read(&format!("{VSTATE}/homecloud-vellum.log")) {
-        raw(tail(&b, 200));
+        crate::say_bytes(tail(&b, 200));
     }
     let code = keep(
         &read(&format!("{VSTATE}/homecloud-vellum.code")).unwrap_or_default(),
@@ -1386,9 +1316,7 @@ fn tailnet_ssh_state() -> u8 {
         .collect();
     let mut tssh = "unknown";
     if let Some(cli) = sys::which("tailscale") {
-        if let Some((prefs, true)) =
-            sys::output_within("10", cli.as_os_str(), &["debug".as_ref(), "prefs".as_ref()])
-        {
+        if let (prefs, 0) = sys::output_within(10, cli.as_os_str(), &["debug", "prefs"]) {
             tssh = if lines(&prefs).iter().any(|l| run_ssh(l)) {
                 "yes"
             } else {
@@ -1431,9 +1359,9 @@ fn keepawake_status() -> u8 {
     }
     let args: [&OsStr; 3] = ["20".as_ref(), bin.as_os_str(), "status".as_ref()];
     if sys::which("timeout").is_some() {
-        sys::through("timeout".as_ref(), &args, None)
+        sys::call("timeout".as_ref(), &args, sys::To::Both, None) as u8
     } else {
-        sys::through(bin.as_os_str(), &args[2..], None)
+        sys::call(bin.as_os_str(), &args[2..], sys::To::Both, None) as u8
     }
 }
 
