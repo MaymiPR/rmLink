@@ -286,6 +286,11 @@ impl Held {
     /// The unit's one reset, once its action is over and the interface runs: the failed state cleared and the notes
     /// emptied.
     pub fn unit_reset(&self) {
+        // the unit's one reset at its end: no other action resets this way
+        if !unit() {
+            debug_assert!(false, "unit_reset outside the Vellum unit");
+            return;
+        }
         sys::pass("systemctl", &["reset-failed", UI], false);
         let _ = std::fs::write(sys::at(state::STARTS), "");
     }
