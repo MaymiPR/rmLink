@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The helpers the slices share to run the tablet's tools and give their output byte for byte (`sys::output`,
+  `output_within`, `call`, `which`), `say_bytes`, and the harness's stand-ins for systemctl, pidof, uname, ip and df,
+  with errors compared apart from the shell's own diagnostics.
 - One file per slice for the actions, the safety core every write goes through, and one file per harness case.
 - The repository, to the maintainer's standard: the program `rmlink` with `version`, the checks, CI, Lint and the
   release workflow.

@@ -76,3 +76,153 @@ pub fn end_with_parent() {
         }
     }
 }
+
+// The helpers below are the ones two or more slices run tools and read paths with (slices 2 and 9 first); each is
+// allowed to be unused until the first slice that calls it merges.
+
+/// A path as the tablet names it: a harness build takes its test folder off the front again, so a path read back
+/// from the file system (a link followed) is judged by its place on the tablet.
+#[allow(dead_code)]
+pub fn on_tablet(path: &Path) -> PathBuf {
+    if HARNESS {
+        if let Some(root) = std::env::var_os("RMLINK_TEST_ROOT") {
+            if let Ok(rest) = path.strip_prefix(&root) {
+                return Path::new("/").join(rest);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+/// A program's standard output, byte for byte, and its exit code as the shell's `$?` gives it, its errors left out
+/// as the script's `2>/dev/null` does: nothing and 127 when it is not there, 126 when it cannot be run, 128 and the
+/// signal when one ended it.
+#[allow(dead_code)]
+pub fn output<S: AsRef<OsStr>>(program: &OsStr, args: &[S]) -> (Vec<u8>, i32) {
+    match Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    {
+        Ok(o) => (o.stdout, code(o.status)),
+        Err(e) => (Vec::new(), missing(&e)),
+    }
+}
+
+/// The same under `timeout SECONDS`, as the script runs a program that may hang; run plainly where the tablet has no
+/// `timeout`.
+#[allow(dead_code)]
+pub fn output_within<S: AsRef<OsStr>>(seconds: u32, program: &OsStr, args: &[S]) -> (Vec<u8>, i32) {
+    if which("timeout").is_none() {
+        return output(program, args);
+    }
+    let secs = seconds.to_string();
+    let mut all: Vec<&OsStr> = vec![OsStr::new(&secs), program];
+    all.extend(args.iter().map(AsRef::as_ref));
+    output(OsStr::new("timeout"), &all)
+}
+
+/// Where a called program's output and errors go: as the script's `>/dev/null 2>&1`, its `2>/dev/null`, or both to
+/// the link as when the script redirects neither.
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+pub enum To {
+    Nowhere,
+    Output,
+    Both,
+}
+
+/// A program run with its output where `to` says, in the folder `dir` when given (the script's `cd DIR && ...`), and
+/// its exit code as the shell's `$?` gives it (see [`output`]).
+#[allow(dead_code)]
+pub fn call<S: AsRef<OsStr>>(program: &OsStr, args: &[S], to: To, dir: Option<&Path>) -> i32 {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let (out, err) = match to {
+        To::Nowhere => (Stdio::null(), Stdio::null()),
+        To::Output => (Stdio::inherit(), Stdio::null()),
+        To::Both => (Stdio::inherit(), Stdio::inherit()),
+    };
+    let mut c = Command::new(program);
+    c.args(args).stdin(Stdio::null()).stdout(out).stderr(err);
+    if let Some(d) = dir {
+        c.current_dir(d);
+    }
+    match c.status() {
+        Ok(s) => code(s),
+        Err(e) => missing(&e),
+    }
+}
+
+fn code(s: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(n) = s.signal() {
+            return 128 + n;
+        }
+    }
+    s.code().unwrap_or(1)
+}
+
+fn missing(e: &std::io::Error) -> i32 {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        127
+    } else {
+        126
+    }
+}
+
+/// Whether a file is there and may be run (a folder: entered), as the shell's `[ -x file ]` says for root.
+#[allow(dead_code)]
+pub fn executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.exists()
+    }
+}
+
+/// Where the shell's `command -v NAME` finds a program on PATH, or None.
+#[allow(dead_code)]
+pub fn which(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(|d| d.join(name))
+        .find(|p| p.is_file() && executable(p))
+}
+
+/// A path from the bytes a file or a program gave.
+#[allow(dead_code)]
+pub fn path_of(bytes: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(OsStr::from_bytes(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_s_output_and_code_are_the_shell_s() {
+        assert_eq!(output(OsStr::new("sh"), &["-c", "printf 'a\\0b'; exit 3"]), (b"a\0b".to_vec(), 3));
+        assert_eq!(output(OsStr::new("/nowhere/at-all"), &[] as &[&str]).1, 127);
+        assert_eq!(output(OsStr::new("sh"), &["-c", "kill -TERM $$"]).1, 128 + 15);
+        assert_eq!(call(OsStr::new("sh"), &["-c", "exit 4"], To::Nowhere, Some(Path::new("/"))), 4);
+        assert!(which("sh").is_some_and(|p| executable(&p)) && which("no-such-tool-here").is_none());
+        assert_eq!(path_of(b"/home/root/a b"), PathBuf::from("/home/root/a b"));
+    }
+}
