@@ -114,6 +114,8 @@ same_effect() { # name, set-up function, action words...
         c=$?
         rm -f "$RMLINK_TEST_ROOT/run/homecloud-link.lock"
         exit $c' rmlink "$agent" "$@" 2>&1 < "${input:-/dev/null}") || agent_code=$?
+    # the stand-in's own shell reports its program killed ("Killed"): the script killed itself has no one to say it
+    [ "${CUT:-}" != KILL ] || agent_out=$(printf '%s\n' "$agent_out" | grep -vx Killed || true)
     [ "${CUT:-}" != KILL ] || sleep 5
     if [ "$shell_out" = "$agent_out" ] && [ "$shell_code" = "$agent_code" ] && [ "$shell_disk" = "$(effect_of "${CUT:-}")" ] &&
         [ "$shell_calls" = "$(cat "$root/calls")" ]; then

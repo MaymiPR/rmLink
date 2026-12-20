@@ -415,7 +415,9 @@ fn change(what: Change) -> u8 {
             mv(&new, &conf);
         }
         sync();
-        again.start();
+        // the script's put-back is `reset` and the start with no crash check: what the core does for a Stopped that
+        // is let go without start()
+        drop(again);
         started = held.loaded();
         failed = Some(
             "the interface did not run steadily with the change, so xochitl.conf was put back as it was",
@@ -697,6 +699,27 @@ fn tail(bytes: &[u8], n: usize) -> &[u8] {
 }
 
 /// A tool's exit code as the shell's `$?` gives it: 128 and the signal for one killed by a signal.
+/// What BusyBox's shell writes for a command a signal ended (not INT or PIPE), while the command's redirection is still
+/// in place, so into the command's own log: the signal's name from the C library, and " (core dumped)".
+fn signal_line(s: std::process::ExitStatus) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        let sig = s.signal()?;
+        if sig == libc::SIGINT || sig == libc::SIGPIPE {
+            return None;
+        }
+        // SAFETY: strsignal gives a pointer to a NUL-terminated string the C library keeps; it is read at once
+        let name = unsafe { std::ffi::CStr::from_ptr(libc::strsignal(sig)) }.to_string_lossy().into_owned();
+        Some(format!("{name}{}\n", if s.core_dumped() { " (core dumped)" } else { "" }))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = s;
+        None
+    }
+}
+
 fn exit_code(s: std::process::ExitStatus) -> i32 {
     #[cfg(unix)]
     {
@@ -752,7 +775,15 @@ fn tool_run(action: &str, tool: &str, limit: u32, lines: usize) -> u8 {
                 .stdout(f)
                 .stderr(err)
                 .status()
-                .map(exit_code)
+                .map(|s| {
+                    if let Some(l) = signal_line(s) {
+                        let _ = fs::OpenOptions::new()
+                            .append(true)
+                            .open(&out)
+                            .and_then(|mut f| std::io::Write::write_all(&mut f, l.as_bytes()));
+                    }
+                    exit_code(s)
+                })
                 .unwrap_or(127)
         }
         Err(_) => 1,
