@@ -481,9 +481,116 @@ pub fn chmod(_path: &Path, _mode: u32) -> bool {
     true
 }
 
+// --- the copies of xochitl.conf the script keeps in .homecloud/backup
+
+/// The name of a new copy of xochitl.conf in `dir`: `xochitl.conf.<UTC time>.<n>`, n one past the highest number a
+/// copy of the same second has, in six digits; the names sort in the order the copies were made.
+#[allow(dead_code)]
+pub fn copy_name(dir: &Path, stamp: &str) -> PathBuf {
+    let prefix = format!("xochitl.conf.{stamp}.");
+    let mut c: u64 = 0;
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(rest) = name.strip_prefix(&prefix) else {
+            continue;
+        };
+        // ${f##*.}: the part after the last dot
+        let n = rest.rsplit('.').next().unwrap_or("");
+        if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let n = n.trim_start_matches('0');
+        let v = if n.is_empty() {
+            0
+        } else {
+            n.parse().unwrap_or(u64::MAX)
+        };
+        c = c.max(v);
+    }
+    dir.join(format!("{prefix}{:06}", c + 1))
+}
+
+/// The copies to remove so that the five newest of `dir` stay: the files named `xochitl.conf.*`, oldest first by
+/// name, as the shell's glob sorts them.
+#[allow(dead_code)]
+pub fn old_copies(dir: &Path) -> Vec<PathBuf> {
+    let mut names: Vec<Vec<u8>> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().into_encoded_bytes())
+        .filter(|n| n.starts_with(b"xochitl.conf."))
+        .collect();
+    names.sort();
+    let files: Vec<PathBuf> = names
+        .into_iter()
+        // SAFETY: the bytes came from into_encoded_bytes of an OsString on this platform
+        .map(|n| dir.join(unsafe { std::ffi::OsString::from_encoded_bytes_unchecked(n) }))
+        .filter(|p| p.is_file())
+        .collect();
+    let extra = files.len().saturating_sub(5);
+    files.into_iter().take(extra).collect()
+}
+
+/// The UTC time as `date -u +%Y%m%dT%H%M%SZ` writes it.
+#[allow(dead_code)]
+pub fn utc_stamp(t: i64) -> String {
+    let days = t.div_euclid(86_400);
+    let secs = t.rem_euclid(86_400);
+    // the civil date from days since 1970-01-01 (Howard Hinnant's algorithm)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}{m:02}{d:02}T{:02}{:02}{:02}Z",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
+}
+
+/// `prune_copies`: the five newest copies of xochitl.conf in `dir` stay, the older ones are removed.
+#[allow(dead_code)]
+pub fn prune_copies(dir: &Path) {
+    for old in old_copies(dir) {
+        rm_f(&old);
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_copies_of_the_settings_are_named_in_order_and_five_stay() {
+        assert_eq!(utc_stamp(0), "19700101T000000Z");
+        assert_eq!(utc_stamp(1_800_000_000), "20270115T080000Z");
+        let d = std::env::temp_dir().join(format!("rmlink-sys-copies-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let s = "20270115T080000Z";
+        assert_eq!(copy_name(&d, s), d.join(format!("xochitl.conf.{s}.000001")));
+        for n in 1..=7 {
+            std::fs::write(copy_name(&d, s), n.to_string()).unwrap();
+        }
+        assert_eq!(copy_name(&d, s), d.join(format!("xochitl.conf.{s}.000008")));
+        prune_copies(&d);
+        let mut left: Vec<String> = std::fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left.len(), 5);
+        assert!(left[0].ends_with(".000003"), "the oldest go: {left:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn mkdir_p_and_mv_do_as_busybox() {
