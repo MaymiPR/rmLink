@@ -24,8 +24,10 @@ weakness in a public issue, pull request, commit message or CHANGELOG entry.
 ## Building for the tablet
 
 `scripts/build.sh` builds the static binaries (`aarch64-unknown-linux-musl`, `armv7-unknown-linux-musleabihf`)
-into `dist/` with `SHA256SUMS`. It needs the two rustup targets and Ubuntu's `gcc-aarch64-linux-gnu` and
-`gcc-arm-linux-gnueabihf`; CI has them.
+into `dist/` with `SHA256SUMS`, with the Rust version in its `TOOLCHAIN` line and Rust's own linker, and with the
+machine's paths mapped away, so the same commit always gives the same bytes. rmfakecloud-rs pins rmLink by commit and
+those sums, and its image build makes them again and checks them. A change of `TOOLCHAIN` changes the bytes: it is a
+pull request of its own, and the server's pin moves with it.
 
 ## Releases
 
@@ -34,8 +36,8 @@ the binaries and publishes them with `SHA256SUMS`. Only the maintainer pushes ta
 
 ## Deviations from the standard
 
-- The local check reports the tablet build as `build=ci` instead of incomplete when the musl targets or cross
-  compilers are missing, because the maintainer's computer builds the tablet binaries through CI only.
+- The local check reports the tablet build as `build=ci` instead of incomplete when the musl targets are missing,
+  because the maintainer's computer builds the tablet binaries through CI only.
 - The local check reports the dependency check as `deny=ci` when `cargo-deny` is not installed, because the
   maintainer's computer gets no tools installed for the checks; CI builds it at a fixed version and runs it.
 - CI has one more job, "The same as link.sh", which fetches `tablet/link.sh` from rmfakecloud-rs at the commit

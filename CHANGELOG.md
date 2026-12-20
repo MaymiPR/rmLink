@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows
   free room and interface starts line of the link's script.
 - The program ends when the link's script that runs it is gone (TERM on its parent's death), and ends quietly with
   exit code 1 when its output is closed.
+- The tablet binaries are reproducible from the commit alone: a pinned Rust version, Rust's own linker and no paths of
+  the machine that built them, so a server can pin rmLink by commit and sha256 and build it again to check.
 - A release build cannot have the harness feature: it does not compile, and the build script refuses a program that
   holds the test folder's variable.
 - The equivalence harness: CI runs rmfakecloud-rs's `tablet/link.sh`, at the commit and sha256 `tests/link.sh.pin`
