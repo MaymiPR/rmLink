@@ -55,7 +55,6 @@ case "\$1" in
     stop) [ ! -f "$root/sd/crash-on-stop" ] || : > "$root/sd/failed" ;;
     reset-failed) rm -f "$root/sd/failed" ;;
 esac
-exit 0
 STAND
     # the interface's process, while $root/sd/pid names one; its maps are in $root/proc/<pid>/maps
     cat > "$root/bin/pidof" <<STAND
