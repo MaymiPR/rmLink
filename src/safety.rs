@@ -45,9 +45,21 @@
 //! the script finishes an open one before it hands over, so no interface this program starts can meet a document half
 //! swapped. [`Held::keep_old`] only adds to an open trial's list, in the script's format.
 //!
-//! [`Held::room`] is for the Vellum unit (slice 8), which counts starts before each one: no other action of the script
-//! refuses on it, so no other action here calls it. The Vellum unit's other rules (no reset while it runs, `noted`)
-//! come with slice 8, through this module. The root partition made writable and read-only again (the shared `persist`
+//! The Vellum unit (slice 8) is `link.sh --vellum-unit` in a transient unit, which takes the lock over from the run
+//! that started it (`take_over`, in the script) and runs this program as its child; [`held_by_unit`] checks the
+//! hand-over as [`held`] does and marks the run as the unit's. It then follows the script's `worker` rules:
+//!
+//! | Shell (`tablet/link.sh`, `worker` set) | Here |
+//! |---|---|
+//! | `reset` does nothing while the unit runs | every reset here, while [`unit`] |
+//! | `noted` | [`Held::noted`] |
+//! | `ui_on`: `room`, `noted`, then started (plainly or through xovi's start) | [`Held::unit_start`], [`Stopped::unit_start`] |
+//! | `finish`: an interface it stopped started only with `room`, after `noted` | dropping a [`Stopped`] in the unit |
+//! | `finish`: `systemctl stop homecloud-vellum-run.service && rm -f <step>.running` | dropping the [`Held`] in the unit, before `unguard` |
+//! | the one reset at the end (`reset-failed`, the notes emptied) | [`Held::unit_reset`] |
+//!
+//! [`Held::room`] is for the Vellum unit, which counts starts before each one: no other action of the script refuses
+//! on it, so no other action here calls it. The root partition made writable and read-only again (the shared `persist`
 //! crate) comes with slice 7 as [`Held::system_write`].
 
 use crate::{state, sys};
@@ -66,6 +78,9 @@ const MODS: &str = "/home/root/xovi/start";
 const STOCK: &str = "/home/root/xovi/stock";
 const TRIAL: &str = "/home/root/.homecloud/trial";
 const UI: &str = "xochitl.service";
+/// The unit each run of Vellum gets, inside the Vellum unit, and the note that one runs.
+const VUNIT_RUN: &str = "homecloud-vellum-run.service";
+const VSTEP_RUNNING: &str = "/home/root/.homecloud/vellum/homecloud-vellum.step.running";
 /// The units the interface's `OnFailure=` starts, which reboot the tablet, and the service `emergency.target`
 /// requires.
 const ONFAILURE: [&str; 3] = [
@@ -215,6 +230,19 @@ pub fn held() -> Result<Held, Refused> {
     })
 }
 
+/// [`held`], for the Vellum unit: the script in the unit took the lock over from the run that started it and runs
+/// this program; from here on the run follows the unit's rules (see the table above).
+pub fn held_by_unit() -> Result<Held, Refused> {
+    let h = held()?;
+    UNIT.store(true, Ordering::SeqCst);
+    Ok(h)
+}
+
+/// Whether this run is the Vellum unit's.
+pub fn unit() -> bool {
+    UNIT.load(Ordering::SeqCst)
+}
+
 impl Held {
     /// A safe point: Ok to go on, or [`Refused::CUT`] when a signal of the trap came. An action calls it between
     /// steps, never inside a rename or between a journal line and the step it names.
@@ -229,28 +257,42 @@ impl Held {
     /// The interface starts in the last 10 minutes (`recent`): the more of the link's own notes and the journal's
     /// starts of the interface's unit.
     pub fn recent(&self) -> usize {
-        let ours = state::Starts::read(&sys::at(state::STARTS)).since(sys::now() - 600);
-        let theirs = sys::run(
-            "journalctl",
-            &[
-                "-q",
-                "-o",
-                "cat",
-                STARTED,
-                "UNIT=xochitl.service",
-                "--since=-600s",
-            ]
-            .map(std::ffi::OsStr::new),
-        )
-        .bytes()
-        .filter(|&b| b == b'\n')
-        .count();
-        ours.max(theirs)
+        recent()
     }
 
     /// Room for one more start: fewer than 3 in 10 minutes (`room`).
     pub fn room(&self) -> bool {
         self.recent() < 3
+    }
+
+    /// One start of the interface noted (`noted`): a start the unit makes, or one systemd or a hook made while
+    /// Vellum ran.
+    pub fn noted(&self) {
+        noted();
+    }
+
+    /// The unit's `ui_on` for an interface it did not stop: with room for one more start ([`Held::room`]), the start
+    /// noted, then started plainly (`plain`, or no xovi) or through xovi's start. False, with nothing done, when there
+    /// is no room; the caller says so.
+    pub fn unit_start(&self, plain: bool) -> bool {
+        if !self.room() {
+            return false;
+        }
+        noted();
+        start_unit_ui(plain);
+        true
+    }
+
+    /// The unit's one reset, once its action is over and the interface runs: the failed state cleared and the notes
+    /// emptied.
+    pub fn unit_reset(&self) {
+        // the unit's one reset at its end: no other action resets this way
+        if !unit() {
+            debug_assert!(false, "unit_reset outside the Vellum unit");
+            return;
+        }
+        sys::pass("systemctl", &["reset-failed", UI], false);
+        let _ = std::fs::write(sys::at(state::STARTS), "");
     }
 
     /// An interface that fails by itself (its unit failed, or systemd restarted it since its last start) is left
@@ -444,8 +486,10 @@ impl Held {
 }
 
 impl Drop for Held {
-    /// `unguard`: the masks lifted and their owner removed, on every way out.
+    /// `unguard`: the masks lifted and their owner removed, on every way out; in the unit, the run of Vellum stopped
+    /// first, so nothing writes once the lock is let go.
     fn drop(&mut self) {
+        stop_unit_run();
         self.unguard();
     }
 }
@@ -489,6 +533,15 @@ impl Stopped<'_> {
     /// cleared, the start noted.
     pub fn reset(&self) {
         reset();
+    }
+
+    /// The unit's `ui_on` for an interface it stopped, then `started_ui`: with room, the start noted and the interface
+    /// started (plainly when `plain`, or no xovi); without, it stays stopped, as the script leaves it, and the marker
+    /// goes, as the script has none. Whether it was started.
+    pub fn unit_start(mut self, plain: bool) -> bool {
+        let on = self.held.unit_start(plain);
+        self.started();
+        on
     }
 
     /// Starts the interface again (`start_ui`'s second half): a crash on its way out noted, the start counter reset
@@ -551,13 +604,65 @@ pub fn guarding() -> bool {
 
 static MASKED: AtomicBool = AtomicBool::new(false);
 static STOPPED_NOW: AtomicBool = AtomicBool::new(false);
+static UNIT: AtomicBool = AtomicBool::new(false);
+
+/// `recent`: the more of the link's own notes and the journal's starts of the interface's unit in the last 10
+/// minutes.
+fn recent() -> usize {
+    let ours = state::Starts::read(&sys::at(state::STARTS)).since(sys::now() - 600);
+    let theirs = sys::run(
+        "journalctl",
+        &[
+            "-q",
+            "-o",
+            "cat",
+            STARTED,
+            "UNIT=xochitl.service",
+            "--since=-600s",
+        ]
+        .map(std::ffi::OsStr::new),
+    )
+    .bytes()
+    .filter(|&b| b == b'\n')
+    .count();
+    ours.max(theirs)
+}
+
+/// `noted`: one time in seconds added to the start notes.
+fn noted() {
+    use std::io::Write;
+    let _ = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(sys::at(state::STARTS))
+        .and_then(|mut f| writeln!(f, "{}", sys::now()));
+}
+
+/// The unit's `ui_on` start: plainly (`systemctl start`, its errors let through) when `plain` or without xovi, else
+/// through xovi's start, its output left out.
+fn start_unit_ui(plain: bool) {
+    if plain || !xovi() {
+        sys::pass("systemctl", &["start", UI], true);
+    } else {
+        sys::ok(&sys::at(MODS).to_string_lossy(), &[]);
+    }
+}
+
+/// In the unit, `finish`'s `systemctl stop homecloud-vellum-run.service >/dev/null 2>&1 && rm -f <step>.running`: a
+/// unit ended at its own limit stops Vellum's run first.
+fn stop_unit_run() {
+    if unit() && sys::ok("systemctl", &["stop", VUNIT_RUN]) {
+        let _ = std::fs::remove_file(sys::at(VSTEP_RUNNING));
+    }
+}
 
 /// What a panic leaves (the release profile aborts, and no destructor runs): an interface this run stopped is started,
-/// then the masks lifted, as `finish` does.
+/// the unit's run of Vellum stopped, then the masks lifted, as `finish` does.
 pub fn emergency() {
     if STOPPED_NOW.swap(false, Ordering::SeqCst) {
         start_left();
     }
+    stop_unit_run();
     if MASKED.swap(false, Ordering::SeqCst) {
         unmask();
     }
@@ -575,8 +680,23 @@ fn on_panic() {
 }
 
 /// `finish`'s start of an interface this run stopped and did not start: the counter reset, then started, output left
-/// out; the marker removed.
+/// out; the marker removed. In the unit: started only with room for one more start, after `noted`.
 fn start_left() {
+    if unit() {
+        // the script's own guard against a 4th start in 10 minutes: an interface left stopped by the unit is started
+        // from the tablet's page, as the unit's message says
+        if recent() < 3 {
+            noted();
+            if xovi() {
+                sys::ok(&sys::at(MODS).to_string_lossy(), &[]);
+            } else {
+                sys::ok("systemctl", &["start", UI]);
+            }
+        }
+        let _ = std::fs::remove_file(sys::at(STOPPED));
+        STOPPED_NOW.store(false, Ordering::SeqCst);
+        return;
+    }
     reset();
     if xovi() {
         sys::ok(&sys::at(MODS).to_string_lossy(), &[]);
@@ -595,8 +715,12 @@ fn unmask() {
 }
 
 /// `reset`: the interface's failed state and start rate counter cleared, and the start noted, the notes replaced by
-/// this one time (the counter starts again from it).
+/// this one time (the counter starts again from it). Nothing while the Vellum unit runs: it counts its starts with
+/// `noted` and resets once at its end ([`Held::unit_reset`]).
 fn reset() {
+    if unit() {
+        return;
+    }
     sys::pass("systemctl", &["reset-failed", UI], false);
     let _ = std::fs::write(sys::at(state::STARTS), format!("{}\n", sys::now()));
 }
