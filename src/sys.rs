@@ -98,7 +98,7 @@ pub fn on_tablet(path: &Path) -> PathBuf {
 /// as the script's `2>/dev/null` does: nothing and 127 when it is not there, 126 when it cannot be run, 128 and the
 /// signal when one ended it.
 #[allow(dead_code)]
-pub fn output_bytes<S: AsRef<OsStr>>(program: &OsStr, args: &[S]) -> (Vec<u8>, i32) {
+pub fn output<S: AsRef<OsStr>>(program: &OsStr, args: &[S]) -> (Vec<u8>, i32) {
     match Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -110,24 +110,17 @@ pub fn output_bytes<S: AsRef<OsStr>>(program: &OsStr, args: &[S]) -> (Vec<u8>, i
     }
 }
 
-/// The same as text (see [`output_bytes`]).
-#[allow(dead_code)]
-pub fn output<S: AsRef<OsStr>>(program: &OsStr, args: &[S]) -> (String, i32) {
-    let (o, c) = output_bytes(program, args);
-    (String::from_utf8_lossy(&o).into_owned(), c)
-}
-
-/// [`output_bytes`] under `timeout SECONDS`, as the script runs a program that may hang; run plainly where the tablet has no
+/// [`output`] under `timeout SECONDS`, as the script runs a program that may hang; run plainly where the tablet has no
 /// `timeout`.
 #[allow(dead_code)]
 pub fn output_within<S: AsRef<OsStr>>(seconds: u32, program: &OsStr, args: &[S]) -> (Vec<u8>, i32) {
     if which("timeout").is_none() {
-        return output_bytes(program, args);
+        return output(program, args);
     }
     let secs = seconds.to_string();
     let mut all: Vec<&OsStr> = vec![OsStr::new(&secs), program];
     all.extend(args.iter().map(AsRef::as_ref));
-    output_bytes(OsStr::new("timeout"), &all)
+    output(OsStr::new("timeout"), &all)
 }
 
 /// Where a called program's output and errors go: as the script's `>/dev/null 2>&1`, its `2>/dev/null`, or both to
@@ -140,16 +133,10 @@ pub enum To {
     Both,
 }
 
-/// A program run with its output where `to` says, and its exit code as the shell's `$?` gives it (see
-/// [`output_bytes`]).
+/// A program run with its output where `to` says, in the folder `dir` when given (the script's `cd DIR && ...`), and
+/// its exit code as the shell's `$?` gives it (see [`output`]).
 #[allow(dead_code)]
-pub fn call<S: AsRef<OsStr>>(program: &OsStr, args: &[S], to: To) -> i32 {
-    call_in(None, program, args, to)
-}
-
-/// [`call`] in the folder `dir` when given, as the script's `cd DIR && ...`.
-#[allow(dead_code)]
-pub fn call_in<S: AsRef<OsStr>>(dir: Option<&Path>, program: &OsStr, args: &[S], to: To) -> i32 {
+pub fn call<S: AsRef<OsStr>>(program: &OsStr, args: &[S], to: To, dir: Option<&Path>) -> i32 {
     use std::io::Write;
     let _ = std::io::stdout().flush();
     let (out, err) = match to {
@@ -201,9 +188,14 @@ pub fn executable(path: &Path) -> bool {
     }
 }
 
-/// Where the shell's `command -v NAME` finds a program on PATH, or None.
+/// Where the shell's `command -v NAME` finds a program on PATH, or None; in a harness build, only in the test
+/// folder's `bin`, as [`tool`] runs it.
 #[allow(dead_code)]
 pub fn which(name: &str) -> Option<PathBuf> {
+    let at = tool(name);
+    if at.is_absolute() {
+        return (at.is_file() && executable(&at)).then_some(at);
+    }
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .filter(|d| !d.as_os_str().is_empty())
@@ -212,7 +204,8 @@ pub fn which(name: &str) -> Option<PathBuf> {
 }
 
 /// Where a tool the script calls by its name is run from: found on PATH, or in a harness build only in the test
-/// folder's `bin`, so a stand-in is the only tool that can run there (a missing one fails as a missing tool does).
+/// folder's `bin`, so a stand-in is the only tool that can run there and a missing one fails as a missing tool does
+/// (BusyBox's shell would run its own applet before any on PATH, and a runner's own tool must never run in a case).
 #[allow(dead_code)]
 pub fn tool(name: &str) -> PathBuf {
     if HARNESS {
@@ -221,40 +214,6 @@ pub fn tool(name: &str) -> PathBuf {
         }
     }
     PathBuf::from(name)
-}
-
-/// Whether the shell finds a tool by its name, as `command -v name` does (see [`tool`]).
-#[allow(dead_code)]
-pub fn exists_tool(name: &str) -> bool {
-    let at = tool(name);
-    if at.is_absolute() {
-        return at.is_file() && executable(&at);
-    }
-    which(name).is_some()
-}
-
-/// A file's whole text, empty when it cannot be read.
-#[allow(dead_code)]
-pub fn read_raw(path: &Path) -> String {
-    String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned()
-}
-
-/// A command's output as the shell's `$(...)` gives it: without its trailing line breaks.
-#[allow(dead_code)]
-pub fn value(s: &str) -> String {
-    s.trim_end_matches('\n').to_string()
-}
-
-/// The shell's `chmod`, its failure ignored as the script ignores it.
-#[allow(dead_code)]
-pub fn chmod(path: &Path, mode: u32) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
-    }
-    #[cfg(not(unix))]
-    let _ = (path, mode);
 }
 
 /// A path from the bytes a file or a program gave.
@@ -468,7 +427,7 @@ mod tests {
     #[test]
     fn a_program_s_output_and_code_are_the_shell_s() {
         assert_eq!(
-            output_bytes(OsStr::new("sh"), &["-c", "printf 'a\\0b'; exit 3"]),
+            output(OsStr::new("sh"), &["-c", "printf 'a\\0b'; exit 3"]),
             (b"a\0b".to_vec(), 3)
         );
         assert_eq!(output(OsStr::new("/nowhere/at-all"), &[] as &[&str]).1, 127);
@@ -477,11 +436,11 @@ mod tests {
             128 + 15
         );
         assert_eq!(
-            call_in(
-                Some(Path::new("/")),
+            call(
                 OsStr::new("sh"),
                 &["-c", "exit 4"],
-                To::Nowhere
+                To::Nowhere,
+                Some(Path::new("/"))
             ),
             4
         );
@@ -489,8 +448,6 @@ mod tests {
             which("sh").is_some_and(|p| executable(&p)) && which("no-such-tool-here").is_none()
         );
         assert_eq!(path_of(b"/home/root/a b"), PathBuf::from("/home/root/a b"));
-        assert_eq!(value("a\n\n"), "a");
-        assert!(exists_tool("sh") && !exists_tool("no-such-tool-here"));
         assert_eq!(
             with_suffix(Path::new("/a/b.qmd"), ".homecloud"),
             PathBuf::from("/a/b.qmd.homecloud")

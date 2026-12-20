@@ -38,8 +38,9 @@ before=
 # - pidof (the interface's process, while $root/sd/pid names one), uname (aarch64 unless the file uname says
 #   otherwise), ip (the file ip) and df (a fixed room: the runner's own changes between the two runs).
 # BusyBox's shell runs its own applets before any on PATH, so the script's calls of date, pidof, uname, ip and df are
-# rewritten to name the stand-ins. The tablet's /etc and /usr are rewritten where a path starts (not inside
-# "$vellum/etc", which is the folder's own), and so are the boot partitions by name. The last rule undoes /sys/'s
+# rewritten to name the stand-ins. The tablet's files in /etc and /usr that the cases give are rewritten by name,
+# so the script's list of what it keeps back (/etc/shadow, /etc/dropbear/ and others) stays as written, and so are
+# the boot partitions. The last rule undoes /sys/'s
 # rewrite inside "/proc/sys/: the script reads its boot id from the test folder.
 fresh() {
     [ -z "$root" ] || rm -rf "$root"
@@ -88,7 +89,10 @@ STAND
     chmod +x "$root/bin/"*
     sed -e "1a PATH=\"$root/bin:\$PATH\"" -e "s#date +%s#$root/bin/date +%s#g" -e "s#pidof xochitl#$root/bin/pidof xochitl#g" \
         -e "s#uname -m#$root/bin/uname -m#g" -e "s#ip -4 -o addr#$root/bin/ip -4 -o addr#g" -e "s#df -kP#$root/bin/df -kP#g" \
-        -e "s#\([^A-Za-z0-9_.\$}-]\)/etc/#\1$root/etc/#g" -e "s#\([^A-Za-z0-9_.\$}-]\)/usr/#\1$root/usr/#g" \
+        -e "s#/etc/os-release#$root/etc/os-release#g" -e "s#/etc/hwrevision#$root/etc/hwrevision#g" \
+        -e "s#/etc/systemd/system#$root/etc/systemd/system#g" -e "s#/etc/vellum/#$root/etc/vellum/#g" \
+        -e "s#/usr/sbin/rootdev#$root/usr/sbin/rootdev#g" -e "s#/usr/sbin/swupdate-from-image-file#$root/usr/sbin/swupdate-from-image-file#g" \
+        -e "s#/usr/share/remarkable/templates#$root/usr/share/remarkable/templates#g" -e "s#/usr/bin/xochitl#$root/usr/bin/xochitl#g" \
         -e "s#/dev/mmcblk0boot#$root/dev/mmcblk0boot#g" -e "s#/home/root/#$root/home/root/#g" -e "s#/sys/#$root/sys/#g" \
         -e "s#/run/homecloud#$root/run/homecloud#g" -e "s#\"/proc/#\"$root/proc/#g" \
         -e "s#\"$root/proc$root/sys/#\"$root/proc/sys/#g" "$link" > "$root/link.sh"
