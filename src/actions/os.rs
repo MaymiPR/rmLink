@@ -29,11 +29,13 @@
 
 use super::Action;
 use crate::safety::{self, Held, Refused};
-use crate::sys::{self, To};
+use crate::sys;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
+use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 pub const ACTIONS: &[Action] = &[
     Action {
@@ -380,6 +382,132 @@ fn log_lines(text: &str) -> Vec<u8> {
     out
 }
 
+// The tool helpers of this slice. The shared ones (output, call, executable, which) move to sys.rs with its shared
+// pull request; `tool` stays a slice 9 rule: in a harness build a slot tool runs only from the test folder's bin.
+
+/// Where a tool the script calls by its name is run from: found on PATH, or in a harness build only in the test
+/// folder's `bin`, so a stand-in is the only tool that can run there and a missing one fails as a missing tool does
+/// (BusyBox's shell would run its own applet before any on PATH, and a runner's own tool must never run in a case).
+fn tool(name: &str) -> PathBuf {
+    if sys::HARNESS {
+        if let Some(root) = std::env::var_os("RMLINK_TEST_ROOT") {
+            return Path::new(&root).join("bin").join(name);
+        }
+    }
+    PathBuf::from(name)
+}
+
+/// Whether a file is there and may be run, as the shell's `[ -x file ]` says.
+fn executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+/// Whether the shell finds a tool by its name, as `command -v name` does: where [`tool`] runs it from.
+fn exists_tool(name: &str) -> bool {
+    let at = tool(name);
+    if at.is_absolute() {
+        return executable(&at);
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| executable(&d.join(name))))
+}
+
+/// A program's standard output and exit code, its errors left out (`$(program 2>/dev/null)`); nothing and the
+/// shell's code when it cannot be run.
+fn output<S: AsRef<OsStr>>(program: &OsStr, args: &[S]) -> (String, i32) {
+    match Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    {
+        Ok(o) => (
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            code(o.status),
+        ),
+        Err(e) => (String::new(), missing(&e)),
+    }
+}
+
+/// Where a called program's output and errors go: as the script's `>/dev/null 2>&1`, its `2>/dev/null`, or both to
+/// the link as when the script redirects neither.
+#[derive(Clone, Copy)]
+enum To {
+    Nowhere,
+    Output,
+    Both,
+}
+
+/// A program run with its output where `to` says, and its exit code as the shell's `$?` gives it: 127 when it is not
+/// there, 126 when it cannot be run, 128 and the signal when one ended it.
+fn call<S: AsRef<OsStr>>(program: &OsStr, args: &[S], to: To) -> i32 {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let (out, err) = match to {
+        To::Nowhere => (Stdio::null(), Stdio::null()),
+        To::Output => (Stdio::inherit(), Stdio::null()),
+        To::Both => (Stdio::inherit(), Stdio::inherit()),
+    };
+    match Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(out)
+        .stderr(err)
+        .status()
+    {
+        Ok(s) => code(s),
+        Err(e) => missing(&e),
+    }
+}
+
+fn code(s: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(n) = s.signal() {
+            return 128 + n;
+        }
+    }
+    s.code().unwrap_or(1)
+}
+
+fn missing(e: &std::io::Error) -> i32 {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        127
+    } else {
+        126
+    }
+}
+
+/// A file's whole text, empty when it cannot be read.
+fn read_raw(path: &Path) -> String {
+    String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned()
+}
+
+/// A command's output as the shell's `$(...)` gives it: without its trailing line breaks.
+fn value(s: &str) -> String {
+    s.trim_end_matches('\n').to_string()
+}
+
+/// The shell's `chmod`, its failure ignored as the script ignores it.
+fn chmod(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+}
+
 /// Bytes to the output as they are, a last line without its line break included; a closed output as `say` meets it.
 fn say_raw(bytes: &[u8]) {
     let mut out = std::io::stdout().lock();
@@ -404,12 +532,12 @@ struct Slots {
 }
 
 fn rootdev(word: &str) -> String {
-    clean(&sys::output(sys::at("/usr/sbin/rootdev").as_os_str(), &[word]).0)
+    clean(&output(sys::at("/usr/sbin/rootdev").as_os_str(), &[word]).0)
 }
 
 fn read_slots(h: &Held) -> Result<Slots, Refused> {
-    if !sys::executable(&sys::at("/usr/sbin/rootdev"))
-        || !sys::executable(&sys::at("/usr/sbin/swupdate-from-image-file"))
+    if !executable(&sys::at("/usr/sbin/rootdev"))
+        || !executable(&sys::at("/usr/sbin/swupdate-from-image-file"))
     {
         return Err(no(6, "this tablet has no slots the link knows"));
     }
@@ -418,8 +546,8 @@ fn read_slots(h: &Held) -> Result<Slots, Refused> {
     h.go_on()?;
     let next = rootdev("--next-boot");
     h.go_on()?;
-    let pending = clean(&sys::read_raw(&sys::at(&format!("{LPGPR}/swu_status"))));
-    let hw_line = sys::read_raw(&sys::at("/etc/hwrevision"));
+    let pending = clean(&read_raw(&sys::at(&format!("{LPGPR}/swu_status"))));
+    let hw_line = read_raw(&sys::at("/etc/hwrevision"));
     let hw = clean(&hw_line.split('\n').next().unwrap_or("").replace(' ', "/"));
     let other = match active.as_str() {
         "/dev/mmcblk0p2" => "3",
@@ -427,9 +555,9 @@ fn read_slots(h: &Held) -> Result<Slots, Refused> {
         _ => return Err(no(6, "the running slot is not one the link knows")),
     };
     let show = |p: &str| {
-        let got = sys::value(
-            &sys::output(
-                sys::tool("systemctl").as_os_str(),
+        let got = value(
+            &output(
+                tool("systemctl").as_os_str(),
                 &["show", "-p", p, "--value", UNIT],
             )
             .0,
@@ -470,15 +598,11 @@ fn version_of(h: &Held, n: &str) -> Result<String, Refused> {
         dev.as_ref(),
         at.as_os_str(),
     ];
-    let mounted = sys::call(sys::tool("mount").as_os_str(), &args, To::Output) == 0;
+    let mounted = call(tool("mount").as_os_str(), &args, To::Output) == 0;
     h.go_on()?;
     if mounted {
         version = img_version(&at.join("etc/os-release"));
-        sys::call(
-            sys::tool("umount").as_os_str(),
-            &[at.as_os_str()],
-            To::Output,
-        );
+        call(tool("umount").as_os_str(), &[at.as_os_str()], To::Output);
         h.go_on()?;
     }
     let _ = std::fs::remove_dir(&at);
@@ -492,7 +616,7 @@ fn version_of(h: &Held, n: &str) -> Result<String, Refused> {
 /// e2fsck, else `bad`.
 fn slot(h: &Held, n: &str) -> Result<(String, String), Refused> {
     let dev = format!("/dev/mmcblk0p{n}");
-    let fsck = match sys::call(sys::tool("e2fsck").as_os_str(), &["-fn", &dev], To::Nowhere) {
+    let fsck = match call(tool("e2fsck").as_os_str(), &["-fn", &dev], To::Nowhere) {
         0 => "ok",
         127 => "unavailable",
         _ => "bad",
@@ -504,15 +628,15 @@ fn slot(h: &Held, n: &str) -> Result<(String, String), Refused> {
 /// Whether nothing holds slot `n`: not mounted, and fuser, which must be there, finds no process using it.
 fn idle(h: &Held, n: &str) -> Result<bool, Refused> {
     let dev = format!("/dev/mmcblk0p{n} ");
-    let mounts = sys::read_raw(&sys::at("/proc/mounts"));
+    let mounts = read_raw(&sys::at("/proc/mounts"));
     if mounts.lines().any(|l| l.starts_with(&dev)) {
         return Ok(false);
     }
-    if !sys::exists_tool("fuser") {
+    if !exists_tool("fuser") {
         return Ok(false);
     }
-    let held_open = sys::call(
-        sys::tool("fuser").as_os_str(),
+    let held_open = call(
+        tool("fuser").as_os_str(),
         &[format!("/dev/mmcblk0p{n}")],
         To::Nowhere,
     ) == 0;
@@ -550,9 +674,9 @@ fn done(h: &Held, s: &Slots) -> Done {
     if !matches!(s.install, "done" | "failed") {
         return Err(no(4, "no install has ended"));
     }
-    let systemctl = sys::tool("systemctl");
+    let systemctl = tool("systemctl");
     let id = clean(
-        &sys::output(
+        &output(
             systemctl.as_os_str(),
             &["show", "-p", "InvocationID", "--value", UNIT],
         )
@@ -560,8 +684,8 @@ fn done(h: &Held, s: &Slots) -> Done {
     );
     h.go_on()?;
     if !id.is_empty() {
-        let (log, _) = sys::output(
-            sys::tool("journalctl").as_os_str(),
+        let (log, _) = output(
+            tool("journalctl").as_os_str(),
             &[
                 "--no-pager",
                 "-o",
@@ -572,13 +696,13 @@ fn done(h: &Held, s: &Slots) -> Done {
         say_raw(&log_lines(&log));
         h.go_on()?;
     }
-    sys::call(systemctl.as_os_str(), &["stop", UNIT], To::Output);
+    call(systemctl.as_os_str(), &["stop", UNIT], To::Output);
     h.go_on()?;
-    sys::call(systemctl.as_os_str(), &["reset-failed", UNIT], To::Output);
+    call(systemctl.as_os_str(), &["reset-failed", UNIT], To::Output);
     h.go_on()?;
     let _ = std::fs::remove_file(sys::at(IMAGE));
     let version = version_of(h, s.other)?;
-    let pending = clean(&sys::read_raw(&sys::at(&format!("{LPGPR}/swu_status"))));
+    let pending = clean(&read_raw(&sys::at(&format!("{LPGPR}/swu_status"))));
     crate::say(&format!(
         "homecloud-link os-done result={} slot={} pending={pending} version={version} boot={}",
         s.install,
@@ -608,7 +732,7 @@ fn install(h: &Held, s: &Slots, arg: &str, want: &str) -> Done {
         ));
     }
     h.enough_power()?;
-    let args = sys::read_raw(&sys::at("/usr/lib/swupdate/conf.d/09-swupdate-args"));
+    let args = read_raw(&sys::at("/usr/lib/swupdate/conf.d/09-swupdate-args"));
     // the key file by the path the updater's file names, as it stands
     let key_ok =
         updater_key(&args).is_some_and(|k| std::fs::metadata(&k).is_ok_and(|m| m.len() > 0));
@@ -639,7 +763,7 @@ fn install(h: &Held, s: &Slots, arg: &str, want: &str) -> Done {
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
     let _ = std::fs::create_dir_all(&dir);
-    sys::chmod(&dir, 0o700);
+    chmod(&dir, 0o700);
     // the image and no more, removed again when the run is ended before the updater has it (the script's
     // upload_part, which its finish removes)
     let handed = upload(h, &image, arg, want, size);
@@ -689,8 +813,8 @@ fn upload(h: &Held, image: &Path, arg: &str, want: &str, size: i64) -> Result<()
             "the image did not arrive whole, so nothing was installed",
         ));
     }
-    let systemctl = sys::tool("systemctl");
-    sys::call(systemctl.as_os_str(), &["reset-failed", UNIT], To::Output);
+    let systemctl = tool("systemctl");
+    call(systemctl.as_os_str(), &["reset-failed", UNIT], To::Output);
     h.go_on()?;
     let unit = format!("--unit={UNIT}");
     let updater = sys::at("/usr/sbin/swupdate-from-image-file");
@@ -702,7 +826,7 @@ fn upload(h: &Held, image: &Path, arg: &str, want: &str, size: i64) -> Result<()
         updater.as_os_str(),
         image.as_os_str(),
     ];
-    let started = sys::call(sys::tool("systemd-run").as_os_str(), &args, To::Nowhere);
+    let started = call(tool("systemd-run").as_os_str(), &args, To::Nowhere);
     if started != 0 {
         return Err(no(4, "the updater did not start"));
     }
@@ -781,7 +905,7 @@ fn switch(h: &Held, s: &Slots, arg: &str, want: &str) -> Done {
         "0".as_ref(),
         dev.as_os_str(),
     ];
-    let code = sys::call(sys::tool("mmc").as_os_str(), &args, To::Both);
+    let code = call(tool("mmc").as_os_str(), &args, To::Both);
     h.go_on()?;
     let now = rootdev("--next-boot");
     h.go_on()?;
@@ -850,7 +974,7 @@ fn reboot(h: Held, s: &Slots, arg: &str, want: &str) -> Done {
     h.enough_power()?;
     h.guard()?;
     h.go_on()?;
-    if sys::call(sys::tool("systemctl").as_os_str(), &["reboot"], To::Nowhere) != 0 {
+    if call(tool("systemctl").as_os_str(), &["reboot"], To::Nowhere) != 0 {
         // the masks are lifted when the Held goes, after the line, as the script's finish
         return Err(no(4, "the tablet did not restart"));
     }
