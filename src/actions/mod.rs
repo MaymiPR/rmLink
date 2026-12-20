@@ -24,12 +24,15 @@ pub mod tools;
 pub mod vellum;
 pub mod writes;
 
-/// One action: its name (the first word of the link) and what runs it.
+/// One action: its name (the first word of the link), how many words follow it, and what runs it.
 pub struct Action {
     pub name: &'static str,
-    /// Runs the action with the words after its name (zero to two, already checked as words of the link) and gives
-    /// its exit code. It checks how many words it got itself, with its arm's message in `link.sh`, and prints with
-    /// [`crate::say`] exactly the lines and code `link.sh` gives for the same words and tablet.
+    /// The fewest and the most words after the name, as `link.sh`'s table of words says (`least`, `most`); `main`
+    /// refuses any other count with its message before the action runs.
+    pub words: (usize, usize),
+    /// Runs the action with the words after its name (already checked as words of the link, and counted) and gives
+    /// its exit code. It prints with [`crate::say`] exactly the lines and code `link.sh` gives for the same words and
+    /// tablet.
     pub run: fn(&[&str]) -> u8,
 }
 
@@ -63,6 +66,9 @@ mod tests {
         assert_eq!(names.len(), n, "an action is in two tables");
         for own in ["self-test", "facts", "version", "help"] {
             assert!(find(own).is_none(), "{own} is main's own");
+        }
+        for a in ALL.iter().flat_map(|t| t.iter()) {
+            assert!(a.words.0 <= a.words.1 && a.words.1 <= 2, "{}", a.name);
         }
     }
 }

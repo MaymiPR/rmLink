@@ -109,7 +109,13 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         [name, words @ ..] if actions::find(name).is_some() => {
-            ExitCode::from((actions::find(name).unwrap().run)(words))
+            let action = actions::find(name).unwrap();
+            let (least, most) = action.words;
+            if words.len() < least || words.len() > most {
+                eprintln!("homecloud-link: {name} takes {least} to {most} words");
+                return ExitCode::from(2);
+            }
+            ExitCode::from((action.run)(words))
         }
         _ => {
             eprintln!("homecloud-link: not an action of the link");
