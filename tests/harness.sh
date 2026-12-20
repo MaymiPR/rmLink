@@ -31,9 +31,9 @@ before=
 # a fresh test folder: the stand-ins and the script with its paths rewritten into it.
 # - date (the clock) and journalctl (the starts it lists, from the file journal: one time in seconds a line);
 # - systemctl, which answers what a case set with `answer`, and exit code 1 for anything else;
-# - uname (aarch64 unless the file uname says otherwise), pidof (the file pidof, else nothing and exit 1) and ip (the
-#   file ip).
-# BusyBox's shell runs its own applets before any on PATH, so the script's calls of date, uname, pidof and ip are
+# - uname (aarch64 unless the file uname says otherwise), pidof (the file pidof, else nothing and exit 1), ip (the
+#   file ip) and df (a fixed room).
+# BusyBox's shell runs its own applets before any on PATH, so the script's calls of date, uname, pidof, ip and df are
 # rewritten to name the stand-ins. The tablet's /etc and /usr are rewritten where a path starts (not inside
 # "$vellum/etc", which is the folder's own), and the boot partitions by name.
 fresh() {
@@ -65,11 +65,13 @@ STAND
     printf '#!/bin/sh\ncat "%s/uname" 2>/dev/null || echo aarch64\n' "$root" > "$root/bin/uname"
     printf '#!/bin/sh\n[ -f "%s/pidof" ] || exit 1\ncat "%s/pidof"\n' "$root" "$root" > "$root/bin/pidof"
     printf '#!/bin/sh\ncat "%s/ip" 2>/dev/null\nexit 0\n' "$root" > "$root/bin/ip"
+    # a fixed room under /home/root: the runner's own changes as the cases write their files
+    printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "/dev/root 1000 10 990 1%%%% /"\n' > "$root/bin/df"
     chmod +x "$root/bin/"*
     sed -e "1a PATH=\"$root/bin:\$PATH\"" -e "s#date +%s#$root/bin/date +%s#g" \
         -e "s#\([^A-Za-z0-9_.\$}-]\)/etc/#\1$root/etc/#g" -e "s#\([^A-Za-z0-9_.\$}-]\)/usr/#\1$root/usr/#g" \
         -e "s#/dev/mmcblk0boot#$root/dev/mmcblk0boot#g" -e "s#uname -m#$root/bin/uname -m#g" \
-        -e "s#pidof xochitl#$root/bin/pidof xochitl#g" -e "s#ip -4 -o addr#$root/bin/ip -4 -o addr#g" \
+        -e "s#pidof xochitl#$root/bin/pidof xochitl#g" -e "s#ip -4 -o addr#$root/bin/ip -4 -o addr#g" -e "s#df -kP#$root/bin/df -kP#g" \
         -e "s#/home/root/#$root/home/root/#g" -e "s#/sys/#$root/sys/#g" \
         -e "s#/run/homecloud#$root/run/homecloud#g" -e "s#\"/proc/#\"$root/proc/#g" "$link" > "$root/link.sh"
 }
@@ -88,22 +90,29 @@ answer() { # systemctl's words, what it prints (nothing when empty), its exit co
 put() { # a file on the tablet, its folders made, with the text given (printf's format)
     mkdir -p "$(dirname "$root$1")"
     # shellcheck disable=SC2059 # the text is the format, as the cases write it
-    printf "$2" > "$root$1"
+    printf -- "$2" > "$root$1"
 }
 program() { # a program on the tablet: its path and the body of its script
     mkdir -p "$(dirname "$root$1")"
     printf '#!/bin/sh\n%s\n' "$2" > "$root$1"
     chmod +x "$root$1"
 }
+# Each side's output and exit code must be the same byte for byte, and so must its errors, except the shell's own
+# diagnostics ("<script>: line N: ..."): BusyBox's shell says "can't open" for a `<FILE 2>/dev/null` whose file is
+# missing, as it opens the input before it sends errors away, which is the shell's and not the link's.
 same() { # name, action words...
-    local name=$1 shell_code=0 agent_code=0 first more
+    local name=$1 shell_code=0 agent_code=0 first more side
     shift
     printf '%s' "$input" > "$work/input"
     [ -z "$before" ] || "$before"
-    SSH_ORIGINAL_COMMAND="$*" sh "$root/link.sh" rmfakecloud-link-test < "$work/input" > "$work/shell" 2>&1 || shell_code=$?
+    SSH_ORIGINAL_COMMAND="$*" sh "$root/link.sh" rmfakecloud-link-test < "$work/input" > "$work/shell" 2> "$work/shell.err" ||
+        shell_code=$?
     [ -z "$before" ] || "$before"
-    RMLINK_TEST_ROOT="$root" RMLINK_TEST_NOW="$now" PATH="$root/bin:$PATH" "$agent" "$@" < "$work/input" > "$work/agent" 2>&1 ||
-        agent_code=$?
+    RMLINK_TEST_ROOT="$root" RMLINK_TEST_NOW="$now" PATH="$root/bin:$PATH" "$agent" "$@" < "$work/input" > "$work/agent" \
+        2> "$work/agent.err" || agent_code=$?
+    grep -v "^$root/link.sh: line [0-9]*: " "$work/shell.err" > "$work/shell.said" || true
+    cp "$work/agent.err" "$work/agent.said"
+    for side in shell agent; do cat "$work/$side.said" >> "$work/$side"; done
     if cmp -s "$work/shell" "$work/agent" && [ "$shell_code" = "$agent_code" ]; then
         first=$(head -n 1 "$work/agent" | cut -b1-200 | tr -c ' -~' '.')
         more=$(($(wc -l < "$work/agent") - 1))
@@ -113,6 +122,9 @@ same() { # name, action words...
         echo "DIFFERENT: $name"
         echo "  link.sh exit $shell_code, rmlink exit $agent_code; link.sh's output (<) against rmlink's (>):"
         diff "$work/shell" "$work/agent" | head -n 30 | tr -c ' -~\n' '.' || true
+        echo "  the test folder's /run:"
+        find "$root/run" -mindepth 1 | sed "s|^$root|    |"
+        for f in "$root"/run/homecloud-link.*; do [ -f "$f" ] && echo "    ${f##*/}: $(head -c 200 "$f")"; done
         failed=1
     fi
 }
@@ -206,8 +218,11 @@ same "guard: masks a dead run left, cleared" guard
 before=
 # the harness itself is a run still going: its process id, this boot and its start time
 started=$(sed 's/.*) //' "/proc/$$/stat" | cut -d' ' -f20)
-echo "$$ 0f1e2d3c-aaaa-bbbb-cccc-0123456789ab $started" > "$root/run/homecloud-link.guard"
+# shellcheck disable=SC2329 # run through $before
+mark_held() { echo "$$ 0f1e2d3c-aaaa-bbbb-cccc-0123456789ab $started" > "$root/run/homecloud-link.guard"; }
+before=mark_held
 same "guard: held by a run still going" guard
+before=
 
 fresh
 answer "is-failed --quiet xochitl.service" "" 0
