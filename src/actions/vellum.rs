@@ -257,7 +257,10 @@ fn outer(action: &str, arg: &str, want: &str) -> u8 {
         .split(|&b| b == b'\n')
         .any(|l| l.starts_with(b"homecloud-link vellum "))
     {
-        return no("homecloud-link: the Vellum unit ended without saying how", 4);
+        return no(
+            "homecloud-link: the Vellum unit ended without saying how",
+            4,
+        );
     }
     0
 }
@@ -314,7 +317,9 @@ impl Unit<'_> {
             if self.take_back()? {
                 back = "earlier";
             } else {
-                eprintln!("homecloud-link: the earlier action could not be taken back; nothing else runs");
+                eprintln!(
+                    "homecloud-link: the earlier action could not be taken back; nothing else runs"
+                );
                 // an interface that runs is left as it is; one that does not is started without the mods
                 ui = if sys::ok("systemctl", &["is-active", "--quiet", UI]) {
                     "running"
@@ -336,9 +341,7 @@ impl Unit<'_> {
                 write_line(&snap("state"), "kept");
                 sync();
             } else {
-                eprintln!(
-                    "homecloud-link: what Vellum has could not be kept, so nothing changes"
-                );
+                eprintln!("homecloud-link: what Vellum has could not be kept, so nothing changes");
                 write_line(&vstate("homecloud-vellum.code"), "4");
                 say(&format!(
                     "homecloud-link vellum {action} {arg} code=4 ui={ui} back={back}"
@@ -415,7 +418,9 @@ impl Unit<'_> {
             "vellum-add" | "vellum-del" | "vellum-upgrade" => {
                 let mut undo = false;
                 if code != 0 {
-                    eprintln!("homecloud-link: vellum ended with {code}; {action} {arg} is taken back");
+                    eprintln!(
+                        "homecloud-link: vellum ended with {code}; {action} {arg} is taken back"
+                    );
                     undo = true;
                 } else if !want.is_empty() {
                     let got = version_of(arg);
@@ -546,7 +551,7 @@ impl Unit<'_> {
         args.push(v.into_os_string());
         args.extend(words.iter().map(|w| (*w).into()));
         self.run_step(args)?;
-        let c = step_code();
+        let c = step_code(2431);
         if c.is_none() {
             say(&format!(
                 "homecloud-link: vellum {} was ended at its time or memory limit",
@@ -574,7 +579,7 @@ impl Unit<'_> {
             boot.clone().into_os_string(),
         ];
         self.run_step_then(args, &[&boot])?;
-        let c = step_code();
+        let c = step_code(2446);
         if c.is_none() {
             say("homecloud-link: Vellum's installer was ended at its time or memory limit");
         }
@@ -597,7 +602,11 @@ impl Unit<'_> {
         let log = vstate("homecloud-vellum.log");
         let _ = fs::remove_file(&step);
         if let Err(e) = fs::File::create(&running) {
-            eprintln!("sh: can't create {}: {}", running.display(), busybox_why(&e));
+            eprintln!(
+                "sh: can't create {}: {}",
+                running.display(),
+                busybox_why(&e)
+            );
         }
         let out = format!("StandardOutput=append:{}", log.display());
         let err = format!("StandardError=append:{}", log.display());
@@ -650,7 +659,11 @@ impl Unit<'_> {
             // `read -r name was`: the first word, and the rest without the blanks before it
             let line = line.trim_start_matches([' ', '\t']);
             let (name, was) = match line.split_once([' ', '\t']) {
-                Some((n, w)) => (n, w.trim_start_matches([' ', '\t']).trim_end_matches([' ', '\t'])),
+                Some((n, w)) => (
+                    n,
+                    w.trim_start_matches([' ', '\t'])
+                        .trim_end_matches([' ', '\t']),
+                ),
                 None => (line.trim_end_matches([' ', '\t']), ""),
             };
             let has = now
@@ -694,9 +707,23 @@ fn step_script() -> String {
     )
 }
 
-/// The code a run left in the step file (`tr -dc 0-9`), none when it left none.
-fn step_code() -> Option<u8> {
-    let text = fs::read(vstate("homecloud-vellum.step")).ok()?;
+/// The code a run left in the step file (`tr -dc 0-9 <step 2>/dev/null`), none when it left none. Kept as the script
+/// has it: the input is opened before the error output goes, so a missing step file is said by the shell, with the
+/// script's path and the line of `vel` (2431) or `boot` (2446) in the pinned link.sh, as BusyBox's ash says it.
+fn step_code(line: u32) -> Option<u8> {
+    let step = vstate("homecloud-vellum.step");
+    let text = match fs::read(&step) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!(
+                "{}: line {line}: can't open {}: {}",
+                sys::at(LINK).display(),
+                step.display(),
+                ash_why(&e)
+            );
+            return None;
+        }
+    };
     let digits: String = text
         .iter()
         .filter(|c| c.is_ascii_digit())
@@ -764,14 +791,7 @@ fn keep(world: &Path, list: &Path) -> bool {
 fn when() -> String {
     sys::run(
         "systemctl",
-        &[
-            "show",
-            "-p",
-            "ActiveEnterTimestampMonotonic",
-            "--value",
-            UI,
-        ]
-        .map(OsStr::new),
+        &["show", "-p", "ActiveEnterTimestampMonotonic", "--value", UI].map(OsStr::new),
     )
     .trim_end_matches('\n')
     .to_string()
@@ -1004,6 +1024,15 @@ fn busybox_why(e: &std::io::Error) -> String {
         std::io::ErrorKind::PermissionDenied => "Permission denied".into(),
         std::io::ErrorKind::NotFound => "No such file or directory".into(),
         std::io::ErrorKind::AlreadyExists => "File exists".into(),
+        _ => e.to_string(),
+    }
+}
+
+/// Why a redirection failed, in BusyBox ash's own words.
+fn ash_why(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::PermissionDenied => "permission denied".into(),
+        std::io::ErrorKind::NotFound => "no such file".into(),
         _ => e.to_string(),
     }
 }

@@ -133,13 +133,15 @@ STAND
 same_unit() { # name, action words...
     local name=$1 shell_out agent_out shell_code=0 agent_code=0 shell_left agent_left holder id
     shift
+    # the unit runs the script from the link's folder, the path its messages name
+    cp "$root/link.sh" "$root/home/root/.homecloud/link.sh"
     rm -rf "$root.copy"
     cp -a "$root" "$root.copy"
     sleep 300 &
     holder=$!
     id="$holder $(cat "$root/proc/sys/kernel/random/boot_id") $(sed 's/.*) //' "/proc/$holder/stat" | cut -d' ' -f20)"
     echo "$id" > "$root/run/homecloud-link.lock"
-    shell_out=$(SSH_ORIGINAL_COMMAND="$*" HOMECLOUD_PARENT="$id" cut_off sh "$root/link.sh" --vellum-unit 2>&1) || shell_code=$?
+    shell_out=$(SSH_ORIGINAL_COMMAND="$*" HOMECLOUD_PARENT="$id" cut_off sh "$root/home/root/.homecloud/link.sh" --vellum-unit 2>&1) || shell_code=$?
     shell_left=$(left)
     rm -rf "$root"
     mv "$root.copy" "$root"

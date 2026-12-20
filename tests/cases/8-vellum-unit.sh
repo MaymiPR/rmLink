@@ -94,6 +94,14 @@ rm -rf "$root/home/root/.vellum"
 printf 'mkdir -p "%s/home/root/.vellum/bin"\necho installed\n' "$root" > "$root/home/root/.homecloud/vellum/vellum-bootstrap.sh"
 same_unit "unit: vellum-install runs the installer" vellum-install ae062f89dad4e3d5e6e44c1314293d966013a0d75a875e689503a5d005a61b53
 
+# the installer ended at its limit: said, code 1
+fresh
+unit_here
+rm -rf "$root/home/root/.vellum"
+: > "$root/home/root/.homecloud/vellum/vellum-bootstrap.sh"
+: > "$root/sd/kill-run"
+same_unit "unit: vellum-install ended at its limit" vellum-install ae062f89dad4e3d5e6e44c1314293d966013a0d75a875e689503a5d005a61b53
+
 # cut off while a run of Vellum goes (a dropped link, the unit ended): the run's unit is stopped, the masks lifted
 for sig in TERM HUP; do
     fresh
