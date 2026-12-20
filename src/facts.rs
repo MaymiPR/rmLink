@@ -74,36 +74,40 @@ pub fn free_kb(path: &Path) -> String {
     found
 }
 
-/// The interface's starts in the journal over the last 10 minutes of this boot, as `-o cat` lines (one a start) and
-/// as their times.
-fn journal(format: &str) -> String {
+/// The interface's starts in the journal over the last 10 minutes (of this boot only with `boot`), as `-o cat` lines
+/// (one a start) and as their times.
+fn journal(format: &str, boot: bool) -> String {
+    let mut args = vec!["-q", "-o", format];
+    if boot {
+        args.push("-b");
+    }
+    args.extend([STARTED, "UNIT=xochitl.service", "--since=-600s"]);
     sys::run(
         "journalctl",
-        &[
-            "-q",
-            "-o",
-            format,
-            "-b",
-            STARTED,
-            "UNIT=xochitl.service",
-            "--since=-600s",
-        ]
-        .map(std::ffi::OsStr::new),
+        &args.iter().map(std::ffi::OsStr::new).collect::<Vec<_>>(),
     )
 }
 
-/// The `facts` line.
-pub fn line(now: i64) -> String {
+/// The interface's starts in the last 10 minutes (the more of the link's own notes and the journal's, of this boot
+/// only with `boot`) and the seconds until fewer than 2 remain (at least 1 while 2 or more do), as the script's
+/// `recent` and `clear_in` count them.
+pub fn starts(now: i64, boot: bool) -> (usize, i64) {
     let notes = Starts::read(&sys::at(state::STARTS));
     let ours = notes.since(now - 600);
-    let theirs = journal("cat").bytes().filter(|&b| b == b'\n').count();
+    let theirs = journal("cat", boot).bytes().filter(|&b| b == b'\n').count();
     let n = ours.max(theirs);
     let mut clear = 0;
     if n >= 2 {
         let a = state::second_leaves(&notes.times_since(now - 600), now);
-        let b = state::second_leaves(&state::journal_times(&journal("short-unix")), now);
+        let b = state::second_leaves(&state::journal_times(&journal("short-unix", boot)), now);
         clear = a.max(b).max(1);
     }
+    (n, clear)
+}
+
+/// The `facts` line.
+pub fn line(now: i64) -> String {
+    let (n, clear) = starts(now, true);
     let battery = match power(&sys::at("/sys/class/power_supply")) {
         Some((pct, on)) => format!("{pct}/{}", u8::from(on)),
         None => "none".into(),

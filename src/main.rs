@@ -3,6 +3,7 @@
 //! itself. Every line it prints for the server is in docs/INTERFACE.md.
 
 mod facts;
+mod read;
 mod state;
 mod sys;
 
@@ -14,6 +15,10 @@ const USAGE: &str = "usage: rmlink <action> [words]
   self-test   rmlink ok <version> <sha256 of this program>
   facts       the battery, the clock, the room under /home/root and the interface's recent starts
   version     print the version
+
+  and the link's read-only actions: token, installed, templates, program, tripletap-version, system, pieces,
+  configs, clients, guard, steady, vellum-state, vellum-log, os-state, files-list, replaced-list, conf-read,
+  tailscale-setup state, tailnet-ssh state, keepawake status
 
 rmlink is run by the tablet link's script, not by hand. docs/INTERFACE.md lists its actions.";
 
@@ -75,6 +80,10 @@ fn main() -> ExitCode {
             eprintln!("{e}");
             return ExitCode::from(2);
         }
+    }
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let Some(code) = read::run(&words) {
+        return ExitCode::from(code);
     }
     match args
         .iter()
