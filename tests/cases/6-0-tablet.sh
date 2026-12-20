@@ -91,9 +91,11 @@ effect_of() {
 # exit codes, every file they leave and the order of their calls to systemctl and xovi must all be the same.
 input=
 same_effect() { # name, set-up function, action words...
-    local name=$1 setup=$2 shell_out agent_out shell_code=0 agent_code=0 shell_disk shell_calls
+    local name=$1 setup=$2 shell_out agent_out shell_code=0 agent_code=0 shell_disk shell_calls given=$input
     shift 2
     fresh6
+    # fresh clears the harness's own $input: the case's is kept
+    input=$given
     "$setup"
     rm -rf "$root.copy"
     cp -a "$root" "$root.copy"
