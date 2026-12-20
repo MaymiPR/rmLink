@@ -420,9 +420,93 @@ pub fn receive(
     Ok(part)
 }
 
+/// The text the C library gives an error, as BusyBox's tools print it after the colon.
+pub fn errtext(e: &std::io::Error) -> String {
+    #[cfg(target_os = "linux")]
+    if let Some(n) = e.raw_os_error() {
+        // SAFETY: strerror returns a pointer to a NUL-terminated string the C library owns, read at once
+        return unsafe { std::ffi::CStr::from_ptr(libc::strerror(n)) }
+            .to_string_lossy()
+            .into_owned();
+    }
+    e.to_string()
+}
+
+/// BusyBox's `mv src dest`: into `dest` when it is a folder (followed), else by a rename over it. A move that fails
+/// says so as BusyBox does and gives false.
+pub fn mv(src: &Path, dest: &Path) -> bool {
+    let to = if dest.is_dir() {
+        dest.join(src.file_name().unwrap_or_default())
+    } else {
+        dest.to_path_buf()
+    };
+    match std::fs::rename(src, &to) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("mv: can't rename '{}': {}", src.display(), errtext(&e));
+            false
+        }
+    }
+}
+
+/// BusyBox's `mkdir -p path`: each missing folder in turn; the one that cannot be made is named.
+pub fn mkdir_p(path: &Path) -> bool {
+    let mut at = PathBuf::new();
+    for part in path.components() {
+        at.push(part);
+        if at.is_dir() {
+            continue;
+        }
+        if let Err(e) = std::fs::create_dir(&at) {
+            if !at.is_dir() {
+                eprintln!(
+                    "mkdir: can't create directory '{}': {}",
+                    at.display(),
+                    errtext(&e)
+                );
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[cfg(target_os = "linux")]
+pub fn chmod(path: &Path, mode: u32) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).is_ok()
+}
+#[cfg(not(target_os = "linux"))]
+pub fn chmod(_path: &Path, _mode: u32) -> bool {
+    true
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mkdir_p_and_mv_do_as_busybox() {
+        let d = std::env::temp_dir().join(format!("rmlink-sys-fs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(mkdir_p(&d.join("a/b")) && mkdir_p(&d.join("a/b")) && d.join("a/b").is_dir());
+        std::fs::write(d.join("f"), "x").unwrap();
+        assert!(!mkdir_p(&d.join("f/c")), "a file in the way");
+        assert!(
+            mv(&d.join("f"), &d.join("a")) && d.join("a/f").is_file(),
+            "into a folder"
+        );
+        assert!(
+            mv(&d.join("a/f"), &d.join("g")) && d.join("g").is_file(),
+            "by a rename"
+        );
+        assert!(
+            !mv(&d.join("g"), &d.join("no/where")),
+            "a missing parent is never made"
+        );
+        assert!(!errtext(&std::io::Error::from_raw_os_error(2)).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn a_program_s_output_and_code_are_the_shell_s() {
