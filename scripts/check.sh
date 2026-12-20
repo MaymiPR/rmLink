@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The local check: what CI and Lint run, on this machine. Prints one CHECK line and exits 0 only when no step failed
 # and none is incomplete. It installs nothing: a missing tool makes its step incomplete. The static tablet binaries
-# need the musl targets and cross compilers; where they are missing the step says "ci" (CI builds them) instead of
+# need the musl targets of the pinned Rust (scripts/build.sh); where they are missing the step says "ci" (CI builds them) instead of
 # failing, as CONTRIBUTING.md records.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
@@ -35,7 +35,7 @@ run clippy cargo cargo clippy --locked --all-targets -- -D warnings
 run tests cargo cargo test --locked
 # captured before grep -q reads it, so grep cannot end rustup early under pipefail (SC2337)
 targets=$(rustup target list --installed 2>/dev/null)
-if command -v aarch64-linux-gnu-gcc >/dev/null 2>&1 && grep -q aarch64-unknown-linux-musl <<< "$targets"; then
+if grep -q aarch64-unknown-linux-musl <<< "$targets" && grep -q armv7-unknown-linux-musleabihf <<< "$targets"; then
     run build cargo scripts/build.sh
 else
     results+=("build=ci")

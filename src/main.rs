@@ -2,23 +2,22 @@
 //! (`tablet/link.sh` in rmfakecloud-rs) checks this program by its sha256 and hands it the actions it no longer runs
 //! itself. Every line it prints for the server is in docs/INTERFACE.md.
 
+mod actions;
 mod facts;
-mod os;
-mod stand_in;
+// the guards every write goes through; slices 5 to 9 call the parts `restart` does not use yet
+#[allow(dead_code)]
+mod safety;
 mod state;
 mod sys;
 
 use sha2::{Digest, Sha256};
 use std::process::ExitCode;
-use sys::say;
 
 const USAGE: &str = "usage: rmlink <action> [words]
 
   self-test   rmlink ok <version> <sha256 of this program>
   facts       the battery, the clock, the room under /home/root and the interface's recent starts
   version     print the version
-  os-check, os-install, os-done, os-switch, os-reboot
-              the OS actions of a Paper Pro, each on the owner's own confirmed press
 
 rmlink is run by the tablet link's script, not by hand. docs/INTERFACE.md lists its actions.";
 
@@ -59,6 +58,21 @@ fn self_test() -> Result<String, String> {
     ))
 }
 
+/// One line to the output. The server may have gone (a dropped link closes the output): then the program ends at
+/// once with exit code 1, as on TERM, and writes nothing more; while a guard of [`safety`] is up it notes the cut
+/// instead, and the action ends at its next safe point, its guards let go.
+pub fn say(line: &str) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+        if safety::guarding() {
+            sys::set_cut();
+            return;
+        }
+        std::process::exit(1);
+    }
+}
+
 fn main() -> ExitCode {
     sys::end_with_parent();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -70,19 +84,6 @@ fn main() -> ExitCode {
             eprintln!("{e}");
             return ExitCode::from(2);
         }
-    }
-    if let Some(action) = args.first().filter(|a| os::ACTIONS.contains(&a.as_str())) {
-        let word = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
-        let done = os::words(action, word(1), word(2), args.len() - 1)
-            .and_then(|()| os::run(action, word(1), word(2)));
-        sys::end_if_ended();
-        return match done {
-            Ok(code) => ExitCode::from(code),
-            Err(os::Refusal(code, line)) => {
-                eprintln!("{line}");
-                ExitCode::from(code)
-            }
-        };
     }
     match args
         .iter()
@@ -111,6 +112,15 @@ fn main() -> ExitCode {
         ["help" | "--help" | "-h"] => {
             say(USAGE);
             ExitCode::SUCCESS
+        }
+        [name, words @ ..] if actions::find(name).is_some() => {
+            let action = actions::find(name).unwrap();
+            let (least, most) = action.words;
+            if words.len() < least || words.len() > most {
+                eprintln!("homecloud-link: {name} takes {least} to {most} words");
+                return ExitCode::from(2);
+            }
+            ExitCode::from((action.run)(words))
         }
         _ => {
             eprintln!("homecloud-link: not an action of the link");

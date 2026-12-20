@@ -50,8 +50,126 @@ pub fn read_value(path: &Path) -> String {
     s
 }
 
+/// What a tool prints on its standard output, its errors left out, as the script's `2>/dev/null` does; empty when it
+/// cannot be run.
+pub fn run(tool: &str, args: &[&OsStr]) -> String {
+    Command::new(tool)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+/// The program ends with the link's script that runs it: TERM when the script is gone, even when it was killed with
+/// no trap of its own (SIGKILL, its session torn down). A script already gone before this call ends it at once.
+pub fn end_with_parent() {
+    #[cfg(target_os = "linux")]
+    // SAFETY: prctl with PR_SET_PDEATHSIG takes a signal number and changes nothing but this process's own setting;
+    // getppid and raise have no preconditions
+    unsafe {
+        let parent = libc::getppid();
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+        if libc::getppid() != parent {
+            libc::raise(libc::SIGTERM);
+        }
+    }
+}
+
+/// Whether a tool ran and exited 0, its output left out (`>/dev/null 2>&1`), as a shell's `if tool ...` asks.
+pub fn ok(tool: &str, args: &[&str]) -> bool {
+    Command::new(tool)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Runs a tool with its standard output going where this program's goes and its errors left out (`2>/dev/null`),
+/// as the script runs the tools whose output it does not redirect; whether it exited 0.
+pub fn pass(tool: &str, args: &[&str], errors: bool) -> bool {
+    Command::new(tool)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(if errors {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        })
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// The parent's process id: the link's script that runs this program.
+pub fn parent() -> u32 {
+    #[cfg(unix)]
+    {
+        std::os::unix::process::parent_id()
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+
+static CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// HUP, INT, TERM and PIPE (the script's trap list) are noted instead of ending the program, so it stops at its next
+/// safe point with its guards let go in order: [`cut`] says when one came.
+pub fn note_signals() {
+    #[cfg(target_os = "linux")]
+    {
+        extern "C" fn noted(_: libc::c_int) {
+            CUT.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        for s in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM, libc::SIGPIPE] {
+            // SAFETY: the handler only stores to an atomic, which is async-signal-safe; sigaction with a zeroed,
+            // then filled, struct is the documented way to install it
+            unsafe {
+                let mut a: libc::sigaction = std::mem::zeroed();
+                a.sa_sigaction = noted as extern "C" fn(libc::c_int) as usize;
+                a.sa_flags = libc::SA_RESTART;
+                libc::sigemptyset(&mut a.sa_mask);
+                libc::sigaction(s, &a, std::ptr::null_mut());
+            }
+        }
+    }
+}
+
+/// Notes a cut as a signal would: a closed output while a guard is up.
+pub fn set_cut() {
+    CUT.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// `cp -p`: the file copied with its mode and times.
+pub fn copy_keeping(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::copy(from, to)?;
+    let meta = std::fs::metadata(from)?;
+    if let Ok(t) = meta.modified() {
+        std::fs::File::options()
+            .write(true)
+            .open(to)?
+            .set_modified(t)?;
+    }
+    Ok(())
+}
+
+/// Whether one of the trap's signals came since [`note_signals`].
+pub fn cut() -> bool {
+    CUT.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// One second, as the script's `sleep 1`; the harness's clock does not move, so its waits are not shortened.
+pub fn sleep_1() {
+    std::thread::sleep(std::time::Duration::from_secs(1));
+}
+
 /// Where a tool the script calls by its name is run from: found on PATH, or in a harness build only in the test
-/// folder's `bin`, so a stand-in is the only tool that can run there (a missing one fails as a missing tool does).
+/// folder's `bin`, so a stand-in is the only tool that can run there and a missing one fails as a missing tool does
+/// (BusyBox's shell would run its own applet before any on PATH, and a runner's own tool must never run in a case).
 pub fn tool(name: &str) -> PathBuf {
     if HARNESS {
         if let Some(root) = std::env::var_os("RMLINK_TEST_ROOT") {
@@ -74,7 +192,7 @@ pub fn executable(path: &Path) -> bool {
     }
 }
 
-/// Whether the shell finds a tool by its name, as `command -v name` does.
+/// Whether the shell finds a tool by its name, as `command -v name` does: where [`tool`] runs it from.
 pub fn exists_tool(name: &str) -> bool {
     let at = tool(name);
     if at.is_absolute() {
@@ -84,16 +202,10 @@ pub fn exists_tool(name: &str) -> bool {
         .is_some_and(|p| std::env::split_paths(&p).any(|d| executable(&d.join(name))))
 }
 
-/// What a tool prints on its standard output, its errors left out, as the script's `2>/dev/null` does; empty when it
-/// cannot be run.
-pub fn run(name: &str, args: &[&OsStr]) -> String {
-    output(tool(name).as_os_str(), args).0
-}
-
-/// A program's standard output and exit code, its errors left out; nothing and 127 when it cannot be run.
+/// A program's standard output and exit code, its errors left out (`$(program 2>/dev/null)`); nothing and the
+/// shell's code when it cannot be run.
 pub fn output<S: AsRef<OsStr>>(program: &OsStr, args: &[S]) -> (String, i32) {
-    end_if_ended();
-    let got = match Command::new(program)
+    match Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -104,13 +216,11 @@ pub fn output<S: AsRef<OsStr>>(program: &OsStr, args: &[S]) -> (String, i32) {
             code(o.status),
         ),
         Err(e) => (String::new(), missing(&e)),
-    };
-    end_if_ended();
-    got
+    }
 }
 
-/// Where a called program's output and errors go: as the script's `>/dev/null 2>&1`, its `2>/dev/null`, or both to the
-/// link as when the script redirects neither.
+/// Where a called program's output and errors go: as the script's `>/dev/null 2>&1`, its `2>/dev/null`, or both to
+/// the link as when the script redirects neither.
 #[derive(Clone, Copy)]
 pub enum To {
     Nowhere,
@@ -128,8 +238,7 @@ pub fn call<S: AsRef<OsStr>>(program: &OsStr, args: &[S], to: To) -> i32 {
         To::Output => (Stdio::inherit(), Stdio::null()),
         To::Both => (Stdio::inherit(), Stdio::inherit()),
     };
-    end_if_ended();
-    let got = match Command::new(program)
+    match Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(out)
@@ -138,9 +247,7 @@ pub fn call<S: AsRef<OsStr>>(program: &OsStr, args: &[S], to: To) -> i32 {
     {
         Ok(s) => code(s),
         Err(e) => missing(&e),
-    };
-    end_if_ended();
-    got
+    }
 }
 
 fn code(s: std::process::ExitStatus) -> i32 {
@@ -181,117 +288,4 @@ pub fn chmod(path: &Path, mode: u32) {
     }
     #[cfg(not(unix))]
     let _ = (path, mode);
-}
-
-/// One line to the output. The server may have gone (a dropped link closes the output): then the run ends at once
-/// with exit code 1 through `end`, as the script's trap on PIPE does, and writes nothing more.
-pub fn say(line: &str) {
-    say_raw(format!("{line}\n").as_bytes());
-}
-
-/// Bytes to the output as they are, a last line without its line break included; ended as `say` is.
-pub fn say_raw(bytes: &[u8]) {
-    use std::io::Write;
-    let mut out = std::io::stdout().lock();
-    if out.write_all(bytes).and_then(|()| out.flush()).is_err() {
-        drop(out);
-        end();
-    }
-}
-
-static ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// What a run that is ended still owes the tablet, in the order of the script's `finish`: the crash guard lifted,
-/// then the part of an upload removed.
-struct Owed {
-    unguard: Option<fn()>,
-    part: Option<PathBuf>,
-}
-
-static OWED: std::sync::Mutex<Owed> = std::sync::Mutex::new(Owed {
-    unguard: None,
-    part: None,
-});
-
-fn owed() -> std::sync::MutexGuard<'static, Owed> {
-    OWED.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-#[cfg(target_os = "linux")]
-extern "C" fn on_signal(_: libc::c_int) {
-    // only a flag: the run ends at its next step, as a shell runs its trap once the tool in front has ended
-    ENDED.store(true, std::sync::atomic::Ordering::SeqCst);
-}
-
-/// The script's `trap 'exit 1' HUP INT TERM PIPE` with `finish` on the way out: from here a signal ends the run with
-/// exit code 1, once the tool it waits on has ended, after what it owes is done. A read of the input is cut short by
-/// it (no restart), so an upload ends at once.
-pub fn trap_ends() {
-    #[cfg(target_os = "linux")]
-    // SAFETY: the handler only stores to an atomic; sigaction is given a zeroed struct with its handler and an empty
-    // mask, and no SA_RESTART, so a blocked read returns EINTR
-    unsafe {
-        let mut act: libc::sigaction = std::mem::zeroed();
-        act.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
-        libc::sigemptyset(&mut act.sa_mask);
-        for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGPIPE] {
-            libc::sigaction(sig, &act, std::ptr::null_mut());
-        }
-    }
-}
-
-/// Whether a signal ended the run.
-pub fn ended() -> bool {
-    ENDED.load(std::sync::atomic::Ordering::SeqCst)
-}
-
-/// Ends the run with exit code 1 when a signal came, after what it owes.
-pub fn end_if_ended() {
-    if ended() {
-        end();
-    }
-}
-
-/// The way out of an ended run: the crash guard lifted, the upload's part removed, exit code 1.
-pub fn end() -> ! {
-    // what it owes is done once, by the tools it calls too
-    ENDED.store(false, std::sync::atomic::Ordering::SeqCst);
-    let (unguard, part) = {
-        let mut o = owed();
-        (o.unguard.take(), o.part.take())
-    };
-    if let Some(f) = unguard {
-        f();
-    }
-    if let Some(p) = part {
-        let _ = std::fs::remove_file(p);
-    }
-    std::process::exit(1)
-}
-
-/// The file an upload is writing, removed when the run is ended before it is handed on; None once it is handed on or
-/// removed.
-pub fn upload_part(path: Option<&Path>) {
-    owed().part = path.map(Path::to_path_buf);
-}
-
-/// What lifts the crash guard when the run is ended while it holds; None once it is lifted or kept for a restart.
-pub fn guarded(unguard: Option<fn()>) {
-    owed().unguard = unguard;
-}
-
-/// The program ends with the link's script that runs it: TERM when the script is gone, even when it was killed with
-/// no trap of its own (SIGKILL, its session torn down). A script already gone before this call ends it at once.
-pub fn end_with_parent() {
-    #[cfg(target_os = "linux")]
-    // SAFETY: prctl with PR_SET_PDEATHSIG takes a signal number and changes nothing but this process's own setting;
-    // getppid and raise have no preconditions
-    unsafe {
-        let parent = libc::getppid();
-        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-        if libc::getppid() != parent {
-            libc::raise(libc::SIGTERM);
-        }
-    }
 }

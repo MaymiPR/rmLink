@@ -8,14 +8,22 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `restart`, on the safety core: the lock its script holds, the interface's start counter, the crash guard's masks, the
+  stopped marker, all in the script's own formats.
+- One file per slice for the actions, the safety core every write goes through, and one file per harness case.
 - The repository, to the maintainer's standard: the program `rmlink` with `version`, the checks, CI, Lint and the
   release workflow.
 - `self-test`, which prints the version and the sha256 of the program's own file, and `facts`, the battery, clock,
   free room and interface starts line of the link's script.
 - The program ends when the link's script that runs it is gone (TERM on its parent's death), and ends quietly with
   exit code 1 when its output is closed.
+- The tablet binaries are reproducible from the commit alone: a pinned Rust version, Rust's own linker and no paths of
+  the machine that built them, so a server can pin rmLink by commit and sha256 and build it again to check.
 - A release build cannot have the harness feature: it does not compile, and the build script refuses a program that
   holds the test folder's variable.
+- `backup-size` and `files-get`, data the link sends out with no lock, made by the tablet's own `du`, `df` and `cat`
+  with the script's arguments, so the bytes are the same; the harness compares them whole, cut-off runs included,
+  with the script's quirks kept.
 - The equivalence harness: CI runs rmfakecloud-rs's `tablet/link.sh`, at the commit and sha256 `tests/link.sh.pin`
   names, and rmlink side by side under BusyBox and compares each line and exit code.
 - The OS actions of a Paper Pro on 3.22 or later, `os-check`, `os-install`, `os-done`, `os-switch` and `os-reboot`,

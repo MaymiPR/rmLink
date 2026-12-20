@@ -46,12 +46,11 @@ jobs:
             echo "::error::the tag $GITHUB_REF_NAME is not v and the version in Cargo.toml (v$version)"; exit 1
           fi
 
-      - name: Rust stable with the musl targets, and the cross compilers
+      - name: The pinned Rust with the musl targets
         run: |
-          rustup toolchain install stable --profile minimal && rustup default stable
-          rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
+          T=$(sed -n 's/^TOOLCHAIN=//p' scripts/build.sh)
+          rustup toolchain install "$T" --profile minimal --target aarch64-unknown-linux-musl,armv7-unknown-linux-musleabihf
+          rustup default "$T"
 
       - name: Build and check
         run: scripts/build.sh
