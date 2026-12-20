@@ -102,19 +102,28 @@ cut_off() {
 # HARNESS_CLOSED=1; sets $agent_code and prints what it said
 agent_held() {
     local c=0 out
+    # the stand-in: writes a lock naming itself, runs rmlink as its child, lets the lock go
     # shellcheck disable=SC2016 # the stand-in's own $$ and $@
-    out=$(RMLINK_TEST_ROOT="$root" RMLINK_TEST_NOW="$now" PATH="$root/bin:$PATH" sh -c '
-        echo "$$ $(cat "$RMLINK_TEST_ROOT/proc/sys/kernel/random/boot_id") $(sed "s/.*) //" /proc/$$/stat | cut -d" " -f20)" \
+    local held='echo "$$ $(cat "$RMLINK_TEST_ROOT/proc/sys/kernel/random/boot_id") $(sed "s/.*) //" /proc/$$/stat | cut -d" " -f20)" \
             > "$RMLINK_TEST_ROOT/run/homecloud-link.lock"
-        if [ "${HARNESS_CLOSED:-}" = 1 ]; then
-            { sleep 1; "$@" 2>"$RMLINK_TEST_ROOT/said"; echo $? > "$RMLINK_TEST_ROOT/code"; } | true
-            c=$(cat "$RMLINK_TEST_ROOT/code")
-        else
-            "$@"
-            c=$?
-        fi
+        "$@"
+        c=$?
         rm -f "$RMLINK_TEST_ROOT/run/homecloud-link.lock"
-        exit "$c"' rmlink "$agent" "$@" 2>&1) || c=$?
+        exit "$c"'
+    export RMLINK_TEST_ROOT="$root" RMLINK_TEST_NOW="$now"
+    if [ "${HARNESS_CLOSED:-}" = 1 ]; then
+        # the reader of its output is gone before it starts
+        {
+            sleep 1
+            PATH="$root/bin:$PATH" sh -c "$held" rmlink "$agent" "$@" 2>"$root/said" || c=$?
+            echo "$c" > "$root/code"
+        } | true
+        out=$(cat "$root/said")
+        c=$(cat "$root/code")
+    else
+        out=$(PATH="$root/bin:$PATH" sh -c "$held" rmlink "$agent" "$@" 2>&1) || c=$?
+    fi
+    unset RMLINK_TEST_ROOT RMLINK_TEST_NOW
     agent_code=$c
     echo "$out"
 }
