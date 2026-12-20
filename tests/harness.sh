@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # The equivalence harness: runs rmfakecloud-rs's tablet/link.sh and rmlink on the same test folder and compares what
-# each prints and its exit code, action by action. An action moves to rmlink only when this passes for it.
+# each prints and its exit code, action by action. An action moves to rmlink only when this passes for it. The cases
+# are in tests/cases/, one file each.
 #
 #   tests/harness.sh <link.sh> <rmlink built with --features harness>
 #
 # The script is the one tests/link.sh.pin names (commit and sha256), checked here before anything runs. It runs as
 # rmfakecloud-rs's own tests run it: with the tablet's paths rewritten into the test folder and the stand-ins there
 # first on PATH. CI runs this with BusyBox first on PATH too, as the tablet's shell and tools are BusyBox.
+# shellcheck disable=SC2329 # fresh, supply and same are called from the files in tests/cases/
 set -euo pipefail
 cd "$(dirname "$0")/.."
 link=$1
@@ -64,37 +66,12 @@ same() { # name, action words...
     fi
 }
 
-fresh
-same "facts with nothing" facts
-
-fresh
-supply a-marker type=Battery scope=Device capacity=12
-supply battery type=Battery capacity=80 status=Discharging
-supply charger type=USB_PD online=0
-printf '%s\n' $((now - 900)) $((now - 300)) $((now - 100)) > "$root/run/homecloud-link.starts"
-same "facts: battery, two recent starts of the link's own" facts
-
-fresh
-supply battery type=Battery capacity=15 status=Discharging
-supply usb type=USB online=1
-echo $((now - 50)) > "$root/run/homecloud-link.starts"
-printf '%s\n' $((now - 590)) $((now - 200)) $((now - 50)) > "$root/journal"
-same "facts: charging, three starts in the journal" facts
-
-fresh
-supply battery type=Battery capacity=55 status=Full
-printf '%s\n' $((now - 650)) $((now - 640)) > "$root/journal"
-same "facts: two starts that already left the window" facts
-
-fresh
-supply mains type=Mains online=1
-printf '%s\n' abc '' "$((now - 20)).5" $((now - 30)) > "$root/run/homecloud-link.starts"
-same "facts: notes with a word, an empty line and a fraction; no battery" facts
-
-fresh
-# shellcheck disable=SC2016 # a dollar sign the link refuses
-same "a word that is not the link's" 'fa$cts'
-same "an action that is not the link's" nothing-here
+# the cases, one file each in tests/cases/, named <slice>-<what>.sh, run in name order: a slice adds its own files
+# and edits no other. Each starts from `fresh` and may use supply, same, $root and $now.
+for case in tests/cases/*.sh; do
+    # shellcheck source=/dev/null
+    . "$case"
+done
 
 # a closed output (the server gone): the program ends with exit code 1 and says nothing, never a panic. The reader
 # of the pipe is gone before the program starts.

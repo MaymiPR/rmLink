@@ -2,7 +2,11 @@
 //! (`tablet/link.sh` in rmfakecloud-rs) checks this program by its sha256 and hands it the actions it no longer runs
 //! itself. Every line it prints for the server is in docs/INTERFACE.md.
 
+mod actions;
 mod facts;
+// the guards slices 5 to 9 call; slice 4 fills them in and uses them first
+#[allow(dead_code)]
+mod safety;
 mod state;
 mod sys;
 
@@ -56,7 +60,7 @@ fn self_test() -> Result<String, String> {
 
 /// One line to the output. The server may have gone (a dropped link closes the output): then the program ends at
 /// once with exit code 1, as on TERM, and writes nothing more.
-fn say(line: &str) {
+pub fn say(line: &str) {
     use std::io::Write;
     let mut out = std::io::stdout().lock();
     if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
@@ -103,6 +107,9 @@ fn main() -> ExitCode {
         ["help" | "--help" | "-h"] => {
             say(USAGE);
             ExitCode::SUCCESS
+        }
+        [name, words @ ..] if actions::find(name).is_some() => {
+            ExitCode::from((actions::find(name).unwrap().run)(words))
         }
         _ => {
             eprintln!("homecloud-link: not an action of the link");
