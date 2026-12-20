@@ -47,7 +47,7 @@ vellum_files() {
 # the world names; reenable status says $root/sd/reenable-says. systemd-run runs its command with its --setenv
 # words, its output appended to the log, or, while $root/sd/kill-run is there, ends it at its limit (nothing runs).
 # systemctl says "active" or "inactive" for is-active, stop and start of the interface make it so, and show answers
-# the start time from $root/sd/when.
+# the start time from $root/sd/when; a stop of the interface takes 5 s while $root/sd/slow-stop is there.
 unit_here() {
     local v="$root/home/root/.vellum"
     mkdir -p "$v/bin" "$v/lib/apk/db" "$v/etc/apk" "$root/home/root/.homecloud/vellum"
@@ -116,7 +116,7 @@ case "\$1 \${2:-} \${3:-}" in
     "show -p ActiveEnterTimestampMonotonic") cat "$root/sd/when" ;;
     "show"*) cat "$root/sd/nrestarts" 2>/dev/null || echo 0 ;;
     "mask"*) [ ! -f "$root/sd/nomask" ] ;;
-    "stop xochitl.service"*) : > "$root/sd/inactive" ;;
+    "stop xochitl.service"*) [ ! -f "$root/sd/slow-stop" ] || sleep 5; : > "$root/sd/inactive" ;;
     "start xochitl.service"*) rm -f "$root/sd/inactive"; echo \$((\$(cat "$root/sd/when") + 1)) > "$root/sd/when" ;;
 esac
 exit 0

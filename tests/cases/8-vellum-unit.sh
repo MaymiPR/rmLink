@@ -110,5 +110,14 @@ for sig in TERM HUP; do
     CUT=$sig same_unit "unit: cut off by $sig while Vellum runs" vellum-add tripletap
 done
 
+# cut off while the unit stops the interface to take an add back, with 3 starts in the last 10 minutes: the marker
+# goes and the interface stays stopped, no 4th start (the unit's finish, start_left in the safety core)
+fresh
+unit_here
+echo 1 > "$root/sd/vellum-add"
+: > "$root/sd/slow-stop"
+printf '%s\n' $((now - 300)) $((now - 200)) $((now - 100)) > "$root/run/homecloud-link.starts"
+CUT=TERM same_unit "unit: cut off while the interface stops, no room to start it" vellum-add tripletap
+
 eval "$(declare -f left_before_8 | sed '1s/^left_before_8 /left /')"
 unset -f left_before_8
