@@ -81,6 +81,23 @@ left() {
     grep -E '^(systemctl (mask|unmask|stop|start|reset-failed)|xovi start)' "$root/calls" 2>/dev/null || true
     for f in starts guard lock; do [ ! -e "$root/run/homecloud-link.$f" ] || echo "$f: $(cat "$root/run/homecloud-link.$f")"; done
 }
+# runs a command; with $CUT set (a signal's name), sends that signal, once the masks are up and a second later, to
+# the run that put them up (the first word of the masks' owner: link.sh's own process, or rmlink's), as a dropped
+# link or the script's end_agent does; then waits for the command
+cut_off() {
+    if [ -z "${CUT:-}" ]; then
+        "$@"
+        return
+    fi
+    local pid i=0 c=0
+    "$@" &
+    pid=$!
+    while [ ! -s "$root/run/homecloud-link.guard" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    sleep 1
+    kill "-$CUT" "$(cut -d' ' -f1 "$root/run/homecloud-link.guard")" 2>/dev/null || true
+    wait "$pid" || c=$?
+    return "$c"
+}
 # an action that takes the lock: link.sh takes it itself; rmlink is run by a stand-in for the script that has taken
 # it (the lock names that shell, as link.sh's own does). Each runs on its own copy of the same test folder, and what
 # each left must be the same too.
@@ -89,12 +106,12 @@ same_held() { # name, action words...
     shift
     rm -rf "$root.copy"
     cp -a "$root" "$root.copy"
-    shell_out=$(SSH_ORIGINAL_COMMAND="$*" sh "$root/link.sh" rmfakecloud-link-test 2>&1) || shell_code=$?
+    shell_out=$(SSH_ORIGINAL_COMMAND="$*" cut_off sh "$root/link.sh" rmfakecloud-link-test 2>&1) || shell_code=$?
     shell_left=$(left)
     rm -rf "$root"
     mv "$root.copy" "$root"
     # shellcheck disable=SC2016 # the stand-in's own $$ and $@
-    agent_out=$(RMLINK_TEST_ROOT="$root" RMLINK_TEST_NOW="$now" PATH="$root/bin:$PATH" sh -c '
+    agent_out=$(RMLINK_TEST_ROOT="$root" RMLINK_TEST_NOW="$now" PATH="$root/bin:$PATH" cut_off sh -c '
         echo "$$ $(cat "$RMLINK_TEST_ROOT/proc/sys/kernel/random/boot_id") $(sed "s/.*) //" /proc/$$/stat | cut -d" " -f20)" \
             > "$RMLINK_TEST_ROOT/run/homecloud-link.lock"
         "$@"

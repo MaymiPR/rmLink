@@ -47,3 +47,12 @@ kill "$holder"
 
 fresh
 same "restart refused: a word too many" restart now
+
+# cut off: a signal of the trap while the interface, started again, is waited for (xovi there, the mods not
+# loaded): the run ends with 1 and says nothing, and the masks are lifted and the lock let go on its way out
+for sig in TERM HUP; do
+    fresh
+    with_xovi
+    : > "$root/proc/4242/maps"
+    CUT=$sig same_held "restart cut off by $sig while the mods are waited for" restart
+done
