@@ -53,20 +53,44 @@ pub fn code_of(status: std::process::ExitStatus) -> u8 {
     1
 }
 
-/// A tool that sends its bytes straight to the server, as the script runs it: the same standard input, output and
-/// errors, so its bytes never pass through this program and none are held in memory. While it runs, a HUP, INT or
-/// TERM ends it and this program with exit code 1. Its exit code as `$?` says it.
-pub fn stream(tool: &str, args: &[&OsStr]) -> u8 {
+/// Everything written so far goes to the disk, as the script's `sync`.
+pub fn sync() {
+    #[cfg(target_os = "linux")]
+    // SAFETY: sync takes nothing and cannot fail
+    unsafe {
+        libc::sync();
+    }
+}
+
+/// How a tool is run beside the plain case: the folder it runs in, a file for its output, and a work file a signal
+/// removes before the program ends (the file the script's own clean-up removes).
+#[derive(Default)]
+pub struct With<'a> {
+    pub dir: Option<&'a std::path::Path>,
+    pub out: Option<std::fs::File>,
+    pub part: Option<&'a std::path::Path>,
+}
+
+/// A tool that sends its bytes straight to the server, as the script runs it: the same standard input, output (or
+/// `with.out`) and errors, so its bytes never pass through this program and none are held in memory. While it runs, a
+/// HUP, INT or TERM ends it, waits until it has gone, removes `with.part` and ends this program with exit code 1;
+/// the handlers there before are put back once it ended. Its exit code as `$?` says it; a tool ended by a closed
+/// output (PIPE) gives 1, as the script's trap does.
+pub fn stream(tool: &str, args: &[&OsStr], with: With<'_>) -> u8 {
     let mut cmd = Command::new(tool);
     cmd.args(args);
-    let held = ending::hold();
-    let child = cmd.spawn();
-    let code = match child {
+    if let Some(d) = with.dir {
+        cmd.current_dir(d);
+    }
+    if let Some(f) = with.out {
+        cmd.stdout(f);
+    }
+    let held = ending::hold(with.part);
+    let code = match cmd.spawn() {
         Ok(mut c) => {
             ending::child(c.id());
             let status = c.wait();
             ending::child(0);
-            // a closed output ends the tool with PIPE; the script's trap then ends with 1, as this program does
             match status {
                 Ok(s) if closed_output(s) => 1,
                 Ok(s) => code_of(s),
@@ -87,19 +111,24 @@ pub fn stream(tool: &str, args: &[&OsStr]) -> u8 {
     code
 }
 
-/// A HUP, INT or TERM while a tool streams: its signal handler ends the tool and this program with exit code 1, with
-/// calls safe in a handler (kill, waitpid, _exit), the tool gone before this program ends. Outside a stream the signals
-/// keep their default, which ends the program as before.
+/// A HUP, INT or TERM while a tool streams: its signal handler ends the tool and waits for it, removes the work file
+/// and ends this program with exit code 1, with calls safe in a handler (kill, waitpid, unlink, _exit). Before and
+/// after a stream the handlers are what they were (the safety core's, which only note the signal).
 mod ending {
     #[cfg(target_os = "linux")]
-    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
 
     #[cfg(target_os = "linux")]
     static CHILD: AtomicI32 = AtomicI32::new(0);
+    #[cfg(target_os = "linux")]
+    static PART: AtomicPtr<libc::c_char> = AtomicPtr::new(std::ptr::null_mut());
+    #[cfg(target_os = "linux")]
+    const SIGNALS: [libc::c_int; 3] = [libc::SIGHUP, libc::SIGINT, libc::SIGTERM];
 
     #[cfg(target_os = "linux")]
     extern "C" fn on_signal(_: libc::c_int) {
-        // SAFETY: kill, waitpid and _exit are async-signal-safe; the tool is this program's own child
+        // SAFETY: kill, waitpid, unlink and _exit are async-signal-safe; the tool is this program's own child; PART
+        // is null or a C string that is never freed
         unsafe {
             let pid = CHILD.load(Ordering::SeqCst);
             if pid > 0 {
@@ -107,33 +136,54 @@ mod ending {
                 // gone before this program is: whoever waits for it then finds no tool still writing
                 libc::waitpid(pid, std::ptr::null_mut(), 0);
             }
+            let p = PART.load(Ordering::SeqCst);
+            if !p.is_null() {
+                libc::unlink(p);
+            }
             libc::_exit(1);
         }
     }
 
-    /// The handler is in place, with the signals held while the tool is started so that its id is known before one
-    /// is handled; a tool started by std begins with no signal held and the default handlers.
-    pub struct Held;
+    /// The handler in place for one stream, with the signals held while the tool is started so that its id is known
+    /// before one is handled (a tool started by std begins with no signal held and the default handlers); the
+    /// handlers it replaced, to put back.
+    pub struct Held {
+        #[cfg(target_os = "linux")]
+        before: [libc::sigaction; 3],
+    }
 
-    pub fn hold() -> Held {
+    pub fn hold(part: Option<&std::path::Path>) -> Held {
         #[cfg(target_os = "linux")]
         {
-            // SAFETY: a zeroed sigaction with a plain handler and an empty mask is valid; sigprocmask only blocks the
-            // three signals for this thread until child() unblocks them
+            use std::os::unix::ffi::OsStrExt;
+            if let Some(p) = part {
+                if let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) {
+                    // leaked on purpose: a handler may read it at any time, and one run makes one
+                    PART.store(c.into_raw(), Ordering::SeqCst);
+                }
+            }
+            // SAFETY: zeroed sigaction structs with a plain handler and an empty mask are valid; the previous ones are
+            // kept to put back; sigprocmask only blocks the three signals for this thread until child() unblocks them
             unsafe {
+                let mut before: [libc::sigaction; 3] = std::mem::zeroed();
                 let mut sa: libc::sigaction = std::mem::zeroed();
                 sa.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
                 libc::sigemptyset(&mut sa.sa_mask);
                 let mut set: libc::sigset_t = std::mem::zeroed();
                 libc::sigemptyset(&mut set);
-                for s in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
-                    libc::sigaction(s, &sa, std::ptr::null_mut());
+                for (i, s) in SIGNALS.into_iter().enumerate() {
+                    libc::sigaction(s, &sa, &mut before[i]);
                     libc::sigaddset(&mut set, s);
                 }
                 libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+                Held { before }
             }
         }
-        Held
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = part;
+            Held {}
+        }
     }
 
     /// The tool's id (0 once it ended); the first call lets the held signals through.
@@ -144,7 +194,7 @@ mod ending {
             CHILD.store(pid as i32, Ordering::SeqCst);
             let mut set: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut set);
-            for s in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+            for s in SIGNALS {
                 libc::sigaddset(&mut set, s);
             }
             libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
@@ -156,6 +206,17 @@ mod ending {
     impl Drop for Held {
         fn drop(&mut self) {
             child(0);
+            #[cfg(target_os = "linux")]
+            {
+                // the work file is the caller's again: it removes it itself
+                PART.store(std::ptr::null_mut(), Ordering::SeqCst);
+                // SAFETY: putting back the handlers sigaction gave in hold()
+                unsafe {
+                    for (i, s) in SIGNALS.into_iter().enumerate() {
+                        libc::sigaction(s, &self.before[i], std::ptr::null_mut());
+                    }
+                }
+            }
         }
     }
 }

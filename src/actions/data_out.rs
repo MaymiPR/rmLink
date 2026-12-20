@@ -1,16 +1,20 @@
-//! Slice 3: data going out, byte for byte what `link.sh` sends. Here the actions that take no lock and stop nothing:
-//! `backup-size` and `files-get`. Their bytes are made by the
-//! tablet's own tools, called with the same arguments as the link's script calls them: `cat` for a file, `du` and
-//! `df` for the sizes. This program decides what is sent and checks it; the tool writes it straight to the server,
-//! so no file is ever held in memory here. (`backup` runs under the tablet's lock, which `link.sh` takes and hands
-//! over; it follows once `crate::safety::held` says so, in slice 4.)
+//! Slice 3: data going out (`backup-size`, `backup`, `files-get`), byte for byte what `link.sh` sends. Their bytes are made by the
+//! tablet's own tools, called with the same arguments as the link's script calls them: `tar` for the backup, `awk` for the
+//! settings without their Wi-Fi networks, `cat` for a file, `du` and `df` for the sizes. This program decides what is sent and checks it; the tool writes it straight to the server,
+//! so no file is ever held in memory here. `backup` runs under the tablet's lock, which `link.sh` takes, and
+//! under which it finishes a cut-off trial or swap before it hands over: this program only checks the hand-over
+//! ([`crate::safety::held`]) and stops at its safe points. The backup stops nothing; the interface keeps running.
 //!
 //! The script's quirks are kept on purpose, so the bytes stay the same:
+//! - a settings file that is a link is followed, and a work copy left by a run that was cut off is written over in
+//!   place, keeping its mode (the script's `>` redirection);
+//! - a section header is read only when the line is exactly `[name]`: `[WifiNetworks] ` with a space after it, or
+//!   with a carriage return, is not a Wi-Fi header (the script's awk program, run as it is);
 //! - a NUL byte in the path a download asks for is left out, as the tablet's shell `read` leaves it out;
 //! - what a file holds is judged twice, before and after the check that it is a file, as the script does.
 
 use super::Action;
-use crate::{facts, say, sys};
+use crate::{facts, safety, say, sys};
 
 mod tool;
 
@@ -19,6 +23,11 @@ pub const ACTIONS: &[Action] = &[
         name: "backup-size",
         words: (0, 0),
         run: run_backup_size,
+    },
+    Action {
+        name: "backup",
+        words: (0, 0),
+        run: run_backup,
     },
     Action {
         name: "files-get",
@@ -32,13 +41,26 @@ fn run_backup_size(_: &[&str]) -> u8 {
     0
 }
 
+fn run_backup(_: &[&str]) -> u8 {
+    match safety::held() {
+        Ok(held) => backup(&held),
+        Err(r) => r.report(),
+    }
+}
+
 fn run_files_get(_: &[&str]) -> u8 {
     files_get(&mut std::io::stdin().lock())
 }
+use std::ffi::OsStr;
 use std::io::BufRead;
 use std::path::Path;
 
 pub const DOCS: &str = "/home/root/.local/share/remarkable/xochitl";
+pub const CONF: &str = "/home/root/.config/remarkable/xochitl.conf";
+pub const SEND: &str = "/home/root/.homecloud/send";
+/// The script's awk program: every line but those of a `[wifinetworks]` section, in any case.
+pub const NO_WIFI: &str =
+    "/^\\[/ { skip = (tolower(substr($0, 2, length($0) - 2)) == \"wifinetworks\") } !skip";
 
 /// `backup-size`: how much a backup holds and the room left, in KiB, read only; as `du -sk` and `df -kP` say them.
 pub fn backup_size() -> String {
@@ -67,6 +89,95 @@ fn first_fields(text: &[u8]) -> Vec<u8> {
         out.push(b'\n');
     }
     out
+}
+
+/// `backup`: the documents and the settings as one tar on the standard output and nothing else. The interface
+/// keeps running; what it wrote is flushed first. The settings go as a copy without their Wi-Fi networks, under
+/// `.homecloud/send/`, removed again however the run ends. Its exit code is tar's, as in the script; a signal of the
+/// trap at a safe point ends it with 1 and nothing more said.
+fn backup(held: &safety::Held) -> u8 {
+    if !sys::at(DOCS).is_dir() {
+        eprintln!("homecloud-link: the tablet has no documents folder");
+        return 4;
+    }
+    tool::sync();
+    if let Err(r) = held.go_on() {
+        return r.report();
+    }
+    let home = sys::at("/home/root/");
+    let send = sys::at(SEND);
+    let part = send.join("xochitl.conf");
+    let mut args: Vec<&OsStr> = vec![
+        "-cf".as_ref(),
+        "-".as_ref(),
+        ".local/share/remarkable/xochitl".as_ref(),
+    ];
+    let copied = sys::at(CONF).is_file();
+    if copied {
+        if let Err(e) = send_folder(&send) {
+            eprintln!("homecloud-link: the settings could not be copied: {e}");
+            return 4;
+        }
+        let ok = no_wifi(&sys::at(CONF), &part);
+        if !ok {
+            let _ = std::fs::remove_file(&part);
+            return 4;
+        }
+        args.push(".homecloud/send/xochitl.conf".as_ref());
+    }
+    let code = match held.go_on() {
+        Ok(()) => tool::stream(
+            "tar",
+            &args,
+            tool::With {
+                dir: Some(&home),
+                part: copied.then_some(part.as_path()),
+                ..Default::default()
+            },
+        ),
+        Err(r) => r.report(),
+    };
+    if copied {
+        let _ = std::fs::remove_file(&part);
+    }
+    code
+}
+
+/// `mkdir -p` and `chmod 700` of the folder the copy goes in.
+fn send_folder(send: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(send)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(send, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// The settings without their Wi-Fi section into `part`, by the tablet's awk and the script's program; `part` is
+/// made for its owner alone (umask 077) or, when a cut-off run left one, written over in place. While awk runs a
+/// signal removes `part`.
+fn no_wifi(conf: &Path, part: &Path) -> bool {
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o600);
+    }
+    let file = match open.open(part) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("homecloud-link: the settings could not be copied: {e}");
+            return false;
+        }
+    };
+    let with = tool::With {
+        out: Some(file),
+        part: Some(part),
+        ..Default::default()
+    };
+    tool::stream("awk", &[NO_WIFI.as_ref(), conf.as_os_str()], with) == 0
 }
 
 /// One line of the standard input as the script's `IFS= read -r` reads it: up to the line break, NUL bytes left
@@ -236,7 +347,7 @@ pub fn files_get(input: &mut impl BufRead) -> u8 {
         }
         _ => {}
     }
-    tool::stream("cat", &["--".as_ref(), one.as_ref()])
+    tool::stream("cat", &["--".as_ref(), one.as_ref()], tool::With::default())
 }
 
 #[cfg(test)]
@@ -341,6 +452,14 @@ mod tests {
         assert_eq!(
             holds_at(b"/home/root/k", b"/home/root/.ssh/id"),
             Holds::Kept
+        );
+    }
+
+    #[test]
+    fn the_wifi_program_is_the_scripts() {
+        assert_eq!(
+            NO_WIFI,
+            r#"/^\[/ { skip = (tolower(substr($0, 2, length($0) - 2)) == "wifinetworks") } !skip"#
         );
     }
 
