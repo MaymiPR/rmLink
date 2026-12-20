@@ -12,8 +12,9 @@ All notable changes to this project are documented here. The format follows
   stopped marker, all in the script's own formats.
 - The helpers the slices share to run the tablet's tools and give their output byte for byte (`sys::output`,
   `output_bytes`, `output_within`, `call`, `call_in`, `tool`, `exists_tool`, `which`, `read_raw`, `value`,
-  `chmod`), `say_bytes`, and the harness's stand-ins for systemctl, pidof, uname and ip, with errors compared apart
-  from the shell's own diagnostics.
+  `chmod`), the script's `receive` (with `copy_in`, `sha256_of`, `rm_f` and `with_suffix`), `say_bytes`, and the
+  harness's stand-ins for systemctl, pidof, uname and ip, with errors compared apart from the shell's own
+  diagnostics.
 - One file per slice for the actions, the safety core every write goes through, and one file per harness case.
 - The repository, to the maintainer's standard: the program `rmlink` with `version`, the checks, CI, Lint and the
   release workflow.
@@ -28,6 +29,9 @@ All notable changes to this project are documented here. The format follows
 - `backup-size` and `files-get`, data the link sends out with no lock, made by the tablet's own `du`, `df` and `cat`
   with the script's arguments, so the bytes are the same; the harness compares them whole, cut-off runs included,
   with the script's quirks kept.
+- `backup`, under the lock the script hands over: the documents and the settings without their Wi-Fi networks as
+  one tar, made by the tablet's own `tar` and `awk` with the script's arguments, so a backup is the same byte for
+  byte but for the time of the settings' fresh copy.
 - The equivalence harness: CI runs rmfakecloud-rs's `tablet/link.sh`, at the commit and sha256 `tests/link.sh.pin`
   names, and rmlink side by side under BusyBox and compares each line and exit code.
 - The link's read-only actions: `token`, `installed`, `templates`, `program`, `tripletap-version`, `system`,

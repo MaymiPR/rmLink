@@ -361,6 +361,106 @@ pub fn sleep_1() {
     std::thread::sleep(std::time::Duration::from_secs(1));
 }
 
+/// A path with `suffix` added to its file name (`path.homecloud`).
+#[allow(dead_code)]
+pub fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+/// `rm -f path`: gone or not there is the same; nothing is said, as with `rm -f` of a missing file.
+#[allow(dead_code)]
+pub fn rm_f(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
+/// A file's sha256 in hex, as `sha256sum` gives it; None when it cannot be read.
+#[allow(dead_code)]
+pub fn sha256_of(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 65536];
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Up to `most` bytes of the input, as `dd bs=65536 count=most/65536 iflag=fullblock` reads them, into `to`, with a
+/// safe point between blocks: `Ok(None)` when a signal of the trap came (the link dropped), what was read so far left
+/// in `to`, as the script's `dd` leaves it before its trap runs.
+#[allow(dead_code)]
+pub fn copy_in(
+    held: &crate::safety::Held,
+    input: &mut dyn std::io::Read,
+    to: &Path,
+    most: u64,
+) -> std::io::Result<Option<u64>> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(to)?;
+    let mut buf = vec![0u8; 65536];
+    let mut n = 0u64;
+    while n < most {
+        if held.go_on().is_err() {
+            file.flush()?;
+            return Ok(None);
+        }
+        let want = (most - n).min(buf.len() as u64) as usize;
+        let got = match input.read(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(k) => k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        file.write_all(&buf[..got])?;
+        n += got as u64;
+    }
+    file.flush()?;
+    if held.go_on().is_err() {
+        return Ok(None);
+    }
+    Ok(Some(n))
+}
+
+/// The script's `receive`: the input, at most `most` bytes, into `path.homecloud`, which it gives back when it is not
+/// empty and its sha256 is `sum`; otherwise the part is removed, the old file stays, and it refuses with the script's
+/// line and exit code 4. On a cut it refuses with [`crate::safety::Refused::CUT`] and leaves the part, as the
+/// script's trap does (the next receive removes it).
+#[allow(dead_code)]
+pub fn receive(
+    held: &crate::safety::Held,
+    path: &Path,
+    most: u64,
+    sum: &str,
+    input: &mut dyn std::io::Read,
+) -> Result<PathBuf, crate::safety::Refused> {
+    use crate::safety::Refused;
+    let part = with_suffix(path, ".homecloud");
+    rm_f(&part);
+    if let Ok(None) = copy_in(held, input, &part, most) {
+        return Err(Refused::CUT);
+    }
+    let whole = std::fs::metadata(&part).is_ok_and(|m| m.len() > 0);
+    if !whole || sha256_of(&part).as_deref() != Some(sum) {
+        rm_f(&part);
+        return Err(Refused {
+            line: std::borrow::Cow::Owned(format!(
+                "homecloud-link: {} did not arrive whole; the old file stays",
+                path.display()
+            )),
+            code: 4,
+        });
+    }
+    Ok(part)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -391,5 +491,9 @@ mod tests {
         assert_eq!(path_of(b"/home/root/a b"), PathBuf::from("/home/root/a b"));
         assert_eq!(value("a\n\n"), "a");
         assert!(exists_tool("sh") && !exists_tool("no-such-tool-here"));
+        assert_eq!(
+            with_suffix(Path::new("/a/b.qmd"), ".homecloud"),
+            PathBuf::from("/a/b.qmd.homecloud")
+        );
     }
 }
