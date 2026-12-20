@@ -166,7 +166,7 @@ exit "$c"'
 
 # a link dropped while the image arrives: the run is ended (TERM, as the link's script ends rmlink), and the part that
 # arrived is removed; nothing reached the updater
-cut_off() { # name, words...
+os_cut_off() { # name, words...
     local name=$1 base="$root.base" s_code=0 s_left a_code=0 a_left pid
     shift
     rm -rf "$base"

@@ -2,7 +2,7 @@
 # Sourced by tests/harness.sh: slice 9, runs ended by a signal: while the image arrives and while each slot tool runs.
 
 os_fresh
-cut_off "os-install cut off while the image arrives" os-install "$size" "$sum"
+os_cut_off "os-install cut off while the image arrives" os-install "$size" "$sum"
 os_fresh
 cut_mid "os-check cut off while e2fsck runs" e2fsck - os-check 2
 os_fresh

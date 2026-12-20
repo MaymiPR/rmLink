@@ -33,6 +33,10 @@ All notable changes to this project are documented here. The format follows
   byte but for the time of the settings' fresh copy.
 - The equivalence harness: CI runs rmfakecloud-rs's `tablet/link.sh`, at the commit and sha256 `tests/link.sh.pin`
   names, and rmlink side by side under BusyBox and compares each line and exit code.
+- The link's read-only actions: `token`, `installed`, `templates`, `program`, `tripletap-version`, `system`,
+  `pieces`, `configs`, `clients`, `guard`, `steady`, `vellum-state`, `vellum-log`, `os-state`, `files-list`,
+  `replaced-list`, `conf-read`, `tailscale-setup state`, `tailnet-ssh state` and `keepawake status`, each proven by
+  the harness to print what `tablet/link.sh` prints, with its exit code.
 - The OS actions of a Paper Pro on 3.22 or later, `os-check`, `os-install`, `os-done`, `os-switch` and `os-reboot`,
   with the battery guard (50% on battery, or 20% while charging) and the crash guard through a restart. The harness
   proves each against the script on stand-in slot tools and a stand-in power supply: every refusal, the tools called
