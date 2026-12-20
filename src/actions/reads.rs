@@ -232,13 +232,13 @@ fn sum_or_none(path: &str) -> String {
 /// A program's output, its trailing line breaks gone (`$(...)`): empty when it cannot be run.
 fn said(tool: impl AsRef<OsStr>, args: &[&str]) -> Vec<u8> {
     let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-    chomp(sys::output_bytes(tool.as_ref(), &args).0)
+    chomp(sys::output(tool.as_ref(), &args).0)
 }
 
 /// Whether a program ends with exit code 0.
 fn ok(tool: &str, args: &[&str]) -> bool {
     let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-    sys::output_bytes(tool.as_ref(), &args).1 == 0
+    sys::output(tool.as_ref(), &args).1 == 0
 }
 
 fn uname() -> Vec<u8> {
@@ -374,7 +374,7 @@ fn templates() -> u8 {
         args.extend(names.iter().map(|n| sys::path_of(n)));
     }
     let args: Vec<&OsStr> = args.iter().map(|a| a.as_os_str()).collect();
-    sys::call_in(Some(&dir), "tar".as_ref(), &args, sys::To::Both) as u8
+    sys::call("tar".as_ref(), &args, sys::To::Both, Some(&dir)) as u8
 }
 
 /// `program`: the interface's program, as `cat` gives it.
@@ -505,7 +505,7 @@ fn system() -> u8 {
     } else {
         String::new()
     };
-    let running: &[u8] = match sys::output_bytes("pidof".as_ref(), &["xochitl"]) {
+    let running: &[u8] = match sys::output("pidof".as_ref(), &["xochitl"]) {
         (p, 0) => {
             let p = String::from_utf8_lossy(&chomp(p)).into_owned();
             let maps = std::fs::read(sys::at(&format!("/proc/{p}/maps"))).unwrap_or_default();
@@ -1458,9 +1458,9 @@ fn keepawake_status() -> u8 {
     }
     let args: [&OsStr; 3] = ["20".as_ref(), bin.as_os_str(), "status".as_ref()];
     if sys::which("timeout").is_some() {
-        sys::call("timeout".as_ref(), &args, sys::To::Both) as u8
+        sys::call("timeout".as_ref(), &args, sys::To::Both, None) as u8
     } else {
-        sys::call(bin.as_os_str(), &args[2..], sys::To::Both) as u8
+        sys::call(bin.as_os_str(), &args[2..], sys::To::Both, None) as u8
     }
 }
 
