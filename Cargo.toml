@@ -14,3 +14,10 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[features]
+# the paths under RMLINK_TEST_ROOT and the clock from RMLINK_TEST_NOW, for the harness only; never in a release
+harness = []
+
+[dependencies]
+sha2 = { version = "0.10", default-features = false }

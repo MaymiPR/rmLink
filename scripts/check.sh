@@ -21,7 +21,7 @@ run secrets git scripts/check_secrets.sh
 run markdown npx npx --yes markdownlint-cli2@0.24.1
 run yaml yamllint yamllint --strict -c .yamllint.yaml .
 run workflows actionlint actionlint
-run shell shellcheck shellcheck scripts/*.sh
+run shell shellcheck shellcheck scripts/*.sh tests/*.sh
 # Lint pins shellcheck; another version here can pass what CI fails (or the other way round), so the line says so
 if command -v shellcheck >/dev/null 2>&1; then
     pinned=$(sed -n 's/^ *SHELLCHECK=\([0-9.]*\)$/\1/p' .github/workflows/lint.yml)
