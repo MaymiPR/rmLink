@@ -504,6 +504,8 @@ impl Unit<'_> {
     /// there is no room to start it.
     fn plain_ui(&self) -> Result<&'static str, Refused> {
         let stopped = self.held.stop_ui()?;
+        // the script's trap runs once the stop is back: a cut during it ends the unit there
+        self.held.go_on()?;
         if stopped.unit_start(true) {
             Ok(if self.held.settle(true) {
                 "restored"
