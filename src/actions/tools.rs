@@ -39,6 +39,16 @@ const TRIPLETAP: &str = "/home/root/xovi-tripletap";
 const TRIPLETAP_RS: &str = "/home/root/xovi-tripletap/xovi-tripletap";
 const KEEPAWAKE_BIN: &str = "/home/root/rmkeepawake/rmkeepawake";
 const KEEPAWAKE_NEW: &str = "/home/root/.homecloud/rmkeepawake.new";
+/// ddvk's proxy installer, as `installer` writes it.
+const PROXY: &str = "/home/root/rmfakecloud/install.sh";
+const PROXY_RS: &str = "/home/root/rmfakecloud/rmfakecloud-proxy";
+const PROXY_YML: &str = "/home/root/rmfakecloud/proxy.yml";
+const UI: &str = "xochitl.service";
+/// The builds of rmfakecloud-proxy-rs this link runs, by their sha256: any other is left untouched.
+const PROXY_RS_BUILDS: [&str; 2] = [
+    "c42b200473986b5c7fe433130522032a6b8cc8d6181d4f9e64e24347e0801845",
+    "322befa0212a3c5ac508df4e4c1df49a6ceab051c79749fda52219c907e26618",
+];
 
 /// The pinned files of rmitchellscott's xovi-tripletap v1.1.1 (GPL-3.0), each with its sha256: two builds of evtest.
 const TRIPLETAP_FILES: [(&str, &str); 7] = [
@@ -81,6 +91,16 @@ const TRIPLETAP_NEEDS: [&str; 5] = [
 ];
 
 pub const ACTIONS: &[Action] = &[
+    Action {
+        name: "proxy",
+        words: (1, 1),
+        run: |w| act("proxy", w),
+    },
+    Action {
+        name: "rs-proxy",
+        words: (1, 2),
+        run: |w| act("rs-proxy", w),
+    },
     Action {
         name: "tripletap-file",
         words: (2, 2),
@@ -170,7 +190,18 @@ fn sum_word(w: &str) -> bool {
 pub fn check(action: &str, words: &[&str]) -> Result<(), Stop> {
     let arg = words.first().copied().unwrap_or("");
     let want = words.get(1).copied().unwrap_or("");
+    // the actions from dispatcher 59 first, with their own lines
+    if action == "rs-proxy" {
+        if arg != "install" {
+            return Err(stop(
+                2,
+                "homecloud-link: rs-proxy takes install and an address",
+            ));
+        }
+        upstream(want)?;
+    }
     let ok = match action {
+        "proxy" => upstream(arg).is_ok(),
         "tripletap" => arg == "v1.1.1",
         "keepawake-file" => sum_word(arg),
         "keepawake-setup" => matches!(arg, "install" | "repair" | "uninstall"),
@@ -192,6 +223,8 @@ pub fn run(held: &Held, action: &str, words: &[&str], input: &mut dyn Read) -> D
     let arg = words.first().copied().unwrap_or("");
     let want = words.get(1).copied().unwrap_or("");
     match action {
+        "proxy" => proxy(held, arg),
+        "rs-proxy" => rs_proxy(held, want),
         "tripletap-file" => tripletap_file(held, arg, want, input),
         "tripletap" => tripletap(held, arg),
         "keepawake-file" => keepawake_file(held, arg, input),
@@ -202,6 +235,209 @@ pub fn run(held: &Held, action: &str, words: &[&str], input: &mut dyn Read) -> D
 }
 
 // ---- the arms ----
+
+/// `upstream`: an address the cloud proxy passes everything on to: http(s) with something after it, plain
+/// characters, and not a host it answers for itself.
+fn upstream(addr: &str) -> Result<(), Stop> {
+    let rest = addr
+        .strip_prefix("http://")
+        .or_else(|| addr.strip_prefix("https://"));
+    let plain = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b':' | b'/' | b'_' | b'-');
+    if rest.is_none_or(str::is_empty) || !addr.bytes().all(plain) {
+        return Err(stop(2, "homecloud-link: not an address"));
+    }
+    // ${1#*://}, then ${host%%[:/]*}
+    let host = addr.split_once("://").map_or(addr, |(_, h)| h);
+    let host = host.split([':', '/']).next().unwrap_or("");
+    let itself = [
+        "localhost",
+        "appspot.com",
+        "remarkable.com",
+        "remarkable.engineering",
+    ]
+    .iter()
+    .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+        || host.starts_with("127.");
+    if itself {
+        return Err(stop(
+            2,
+            format!("homecloud-link: the proxy answers for {host} itself"),
+        ));
+    }
+    Ok(())
+}
+
+/// `proxy`: the cloud proxy by ddvk's installer, passing everything on to the address given. The installer writes
+/// /etc/hosts, the proxy's service and its certificate authority and restarts the interface itself (once without
+/// xovi, as it unmounts /etc); Vellum's mount-restore then makes the system partition read-only again, and xovi's
+/// start loads the mods once more.
+fn proxy(held: &Held, arg: &str) -> Done {
+    upstream(arg)?;
+    if rs_proxy_there() {
+        return Err(stop(
+            5,
+            "homecloud-link: rmfakecloud-proxy-rs is on the tablet: the Go proxy does not replace it",
+        ));
+    }
+    let installer = sys::at(PROXY);
+    if !sys::executable(&installer) {
+        return Err(stop(
+            1,
+            "homecloud-link: the cloud proxy's installer is not on the tablet",
+        ));
+    }
+    // the script's trap (`exit 1`) comes between its commands, as in `tripletap`
+    held.steady()?;
+    held.go_on()?;
+    held.guard()?;
+    held.go_on()?;
+    held.reset();
+    held.go_on()?;
+    let (said, code) = said_all(
+        installer.as_os_str(),
+        &[OsStr::new("install"), OsStr::new(arg)],
+    );
+    held.go_on()?;
+    if code != 0 {
+        eprint!("{}", tail(&said, 5));
+        held.go_on()?;
+        restore();
+        held.go_on()?;
+        if xovi() {
+            held.stop_ui()?.start();
+        }
+        return Err(stop(1, ""));
+    }
+    restore();
+    held.go_on()?;
+    let crashed = if xovi() {
+        crashed(held.stop_ui()?.start())
+    } else {
+        ""
+    };
+    Ok(format!(
+        "homecloud-link proxy installed {}{crashed}",
+        held.loaded().as_str()
+    ))
+}
+
+/// `rs_proxy`: rmfakecloud-proxy-rs is on the tablet, by its own files.
+fn rs_proxy_there() -> bool {
+    sys::executable(&sys::at(PROXY_RS)) && sys::at(PROXY_YML).is_file()
+}
+
+/// The address in proxy.yml as the script's `sed` takes it: the first line `upstream:`, spaces, an optional quote,
+/// the address (no quote in it), an optional quote and spaces to the end; empty when no line is so.
+fn upstream_in(yml: &[u8]) -> String {
+    for line in yml.split(|&b| b == b'\n') {
+        let Some(rest) = line.strip_prefix(b"upstream:") else {
+            continue;
+        };
+        let start = rest.iter().position(|&b| b != b' ').unwrap_or(rest.len());
+        let rest = &rest[start..];
+        let rest = rest.strip_prefix(b"\"").unwrap_or(rest);
+        let end = rest.iter().position(|&b| b == b'"').unwrap_or(rest.len());
+        let (addr, after) = rest.split_at(end);
+        let after = after.strip_prefix(b"\"").unwrap_or(after);
+        if after.iter().all(|&b| b == b' ') {
+            return String::from_utf8_lossy(addr).into_owned();
+        }
+    }
+    String::new()
+}
+
+/// `rs_install`: rmfakecloud-proxy-rs's own install of an address, a plain http one allowed as the server chose it.
+fn rs_install(addr: &str) -> (Vec<u8>, i32) {
+    let program = sys::at(PROXY_RS);
+    let mut args = vec![OsStr::new("install"), OsStr::new(addr)];
+    if addr.starts_with("http://") {
+        args.push(OsStr::new("--allow-http"));
+    }
+    said_all(program.as_os_str(), &args)
+}
+
+/// `systemctl is-active --quiet xochitl.service || start_ui`: started again when the tool left it stopped.
+fn started_if_stopped(held: &Held) -> Result<&'static str, Stop> {
+    if sys::ok("systemctl", &["is-active", "--quiet", UI]) {
+        return Ok("");
+    }
+    Ok(crashed(held.stop_ui()?.start()))
+}
+
+/// `case "$line " in "rmfakecloud-proxy "*" restart="*)`: the tool's last line says how its install went.
+fn says_how(line: &str) -> bool {
+    format!("{line} ")
+        .strip_prefix("rmfakecloud-proxy ")
+        .is_some_and(|r| r.contains(" restart="))
+}
+
+/// `rs-proxy install <address>`: rmfakecloud-proxy-rs, where it is installed already, pointed at the address by its
+/// own install, which restarts the interface through xovi's start only when what it resolves or trusts changed:
+/// under the guard, the start limit reset first, and started again when the tool leaves it stopped. Only a build
+/// this link pins is run. An install that fails puts the address before back, by the tool's own install.
+fn rs_proxy(held: &Held, want: &str) -> Done {
+    if !rs_proxy_there() {
+        return Err(stop(
+            1,
+            "homecloud-link: rmfakecloud-proxy-rs is not on the tablet",
+        ));
+    }
+    let pinned =
+        sys::sha256_of(&sys::at(PROXY_RS)).is_some_and(|s| PROXY_RS_BUILDS.contains(&s.as_str()));
+    if !pinned {
+        return Err(stop(
+            5,
+            "homecloud-link: the tablet's rmfakecloud-proxy is not a build this server knows",
+        ));
+    }
+    let mut before = upstream_in(&std::fs::read(sys::at(PROXY_YML)).unwrap_or_default());
+    if upstream(&before).is_err() {
+        before.clear();
+    }
+    held.steady()?;
+    held.go_on()?;
+    held.guard()?;
+    held.go_on()?;
+    held.reset();
+    held.go_on()?;
+    let (said, code) = rs_install(want);
+    held.go_on()?;
+    let mut said = String::from_utf8_lossy(trimmed(&said)).into_owned();
+    let mut ok = code == 0;
+    let line = said.rsplit('\n').next().unwrap_or("").to_string();
+    if !says_how(&line) {
+        if ok {
+            said = "rmfakecloud-proxy-rs did not say how it went".into();
+        }
+        ok = false;
+    }
+    if !ok {
+        eprint!("{}", tail(said.as_bytes(), 5));
+        held.go_on()?;
+        if !before.is_empty() && before != want {
+            held.reset();
+            held.go_on()?;
+            let put_back = rs_install(&before).1 == 0;
+            held.go_on()?;
+            eprintln!(
+                "homecloud-link: the cloud proxy's settings before {}",
+                if put_back {
+                    "were put back"
+                } else {
+                    "could not be put back"
+                }
+            );
+            held.go_on()?;
+        }
+        started_if_stopped(held)?;
+        return Err(stop(4, ""));
+    }
+    let crashed = started_if_stopped(held)?;
+    Ok(format!(
+        "homecloud-link rs-proxy {line} mods={}{crashed}",
+        held.loaded().as_str()
+    ))
+}
 
 /// `not_over_rs tripletap`: the shell triple-tap never replaces the Rust one.
 fn not_over_rs_tripletap() -> Result<(), Stop> {
@@ -529,6 +765,74 @@ mod tests {
         assert!(check("keepawake-file", &[&"A".repeat(64)]).is_err());
         assert!(check("keepawake-setup", &["repair"]).is_ok());
         assert_eq!(check("keepawake-setup", &["status"]).unwrap_err().code, 2);
+    }
+
+    #[test]
+    fn addresses_are_checked_as_upstream_checks_them() {
+        assert!(upstream("https://example.com").is_ok());
+        assert!(upstream("http://192.0.2.1:3000/x").is_ok());
+        assert_eq!(
+            upstream("https://").unwrap_err().line,
+            "homecloud-link: not an address"
+        );
+        assert_eq!(
+            upstream("").unwrap_err().line,
+            "homecloud-link: not an address"
+        );
+        assert_eq!(upstream("ftp://example.com").unwrap_err().code, 2);
+        assert_eq!(
+            upstream("https://exa mple.com").unwrap_err().line,
+            "homecloud-link: not an address"
+        );
+        assert_eq!(
+            upstream("https://sub.remarkable.com:443").unwrap_err().line,
+            "homecloud-link: the proxy answers for sub.remarkable.com itself"
+        );
+        assert!(upstream("https://127.0.0.1").is_err());
+        assert!(upstream("https://notremarkable.com").is_ok());
+        assert!(upstream("https://localhost.example.com").is_ok());
+        assert_eq!(
+            check("proxy", &["https://localhost"]).unwrap_err().line,
+            "homecloud-link: proxy takes other words"
+        );
+        assert_eq!(
+            check("rs-proxy", &["update", "https://example.com"])
+                .unwrap_err()
+                .line,
+            "homecloud-link: rs-proxy takes install and an address"
+        );
+        assert_eq!(
+            check("rs-proxy", &["install"]).unwrap_err().line,
+            "homecloud-link: not an address"
+        );
+    }
+
+    #[test]
+    fn the_address_before_is_read_as_the_script_s_sed_reads_it() {
+        assert_eq!(
+            upstream_in(b"listen: x\nupstream: \"https://example.com\"  \n"),
+            "https://example.com"
+        );
+        assert_eq!(
+            upstream_in(b"upstream:https://example.com"),
+            "https://example.com"
+        );
+        assert_eq!(
+            upstream_in(b"upstream: \"https://a\"x\nupstream: https://b\n"),
+            "https://b"
+        );
+        assert_eq!(upstream_in(b" upstream: https://a\n"), "");
+        assert_eq!(upstream_in(b"upstream: https://a  \n"), "https://a  ");
+    }
+
+    #[test]
+    fn the_tool_s_last_line_says_how_it_went() {
+        assert!(says_how("rmfakecloud-proxy installed restart=no"));
+        assert!(says_how("rmfakecloud-proxy x restart="));
+        assert!(!says_how("rmfakecloud-proxy restart=no"));
+        assert!(!says_how("rmfakecloud-proxy installed"));
+        assert!(!says_how("rmfakecloud-proxyx installed restart=no"));
+        assert!(!says_how(""));
     }
 
     #[test]
