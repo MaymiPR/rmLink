@@ -204,23 +204,6 @@ fn stop(held: &Held) -> Result<Stopped<'_>, u8> {
     held.stop_ui().map_err(|r| r.report())
 }
 
-// The three steps these arms take that the safety core (slice 4) does not give yet; asked of it as
-// `Stopped::reset`, `Stopped::start_ui` and `Stopped::start_stock`. Until it gives them, the nearest it has, and
-// the harness shows the difference (a reset after the stop, the second stop of start_ui, the stock start).
-
-/// `reset` right after the stop: the failed state cleared and the start noted.
-fn reset(_stopped: &Stopped) {}
-
-/// `start_ui` after the work: stopped again, then started as [`Stopped::start`] starts it.
-fn start_ui(stopped: Stopped) -> Started {
-    stopped.start()
-}
-
-/// The stock start: xovi's own, or the plain one with its errors let through, with no crash check.
-fn start_stock(stopped: Stopped) {
-    stopped.start();
-}
-
 /// The last line of an arm, said once the masks are lifted, then exit 1 if a signal of the trap came meanwhile: the
 /// script's trap waits for the line's `$(loaded)` and then ends the run with 1.
 fn last(held: Held, line: String) -> u8 {
@@ -537,7 +520,7 @@ fn sleep_screen(words: &[&str]) -> u8 {
         Ok(s) => s,
         Err(c) => return c,
     };
-    reset(&stopped);
+    stopped.reset();
     if let Err(r) = held.go_on() {
         return r.report();
     }
@@ -578,7 +561,7 @@ fn sleep_screen(words: &[&str]) -> u8 {
         }
     }
     let _ = fs::remove_file(&before);
-    let up = start_ui(stopped);
+    let up = stopped.start_ui();
     if !changed {
         return no(
             "homecloud-link: xochitl.conf did not come out as one changed line, so it stays as it was",
@@ -625,7 +608,7 @@ fn unpair(_: &[&str]) -> u8 {
         Ok(s) => s,
         Err(c) => return c,
     };
-    reset(&stopped);
+    stopped.reset();
     if let Err(r) = held.go_on() {
         return r.report();
     }
@@ -645,7 +628,7 @@ fn unpair(_: &[&str]) -> u8 {
     if !changed {
         let _ = fs::remove_file(&new);
     }
-    let up = start_ui(stopped);
+    let up = stopped.start_ui();
     if !changed {
         return no(
             "homecloud-link: xochitl.conf could not be written, so it stays as it was",
@@ -672,11 +655,11 @@ fn stock(_: &[&str]) -> u8 {
         Ok(s) => s,
         Err(c) => return c,
     };
-    reset(&stopped);
+    stopped.reset();
     if let Err(r) = held.go_on() {
         return r.report();
     }
-    start_stock(stopped);
+    stopped.start_stock();
     let state = if sys::ok("systemctl", &["is-active", "--quiet", "xochitl.service"]) {
         "running"
     } else {
@@ -749,7 +732,7 @@ fn tool_run(action: &str, tool: &str, limit: u32, lines: usize) -> u8 {
         Ok(s) => s,
         Err(c) => return c,
     };
-    reset(&stopped);
+    stopped.reset();
     if let Err(r) = held.go_on() {
         return r.report();
     }
@@ -780,7 +763,7 @@ fn tool_run(action: &str, tool: &str, limit: u32, lines: usize) -> u8 {
     }
     pass(tail(&fs::read(&out).unwrap_or_default(), lines));
     let _ = fs::remove_file(&out);
-    let up = start_ui(stopped);
+    let up = stopped.start_ui();
     let line = format!(
         "homecloud-link {action} code={code} {}{}",
         held.loaded().as_str(),
