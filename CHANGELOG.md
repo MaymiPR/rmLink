@@ -24,5 +24,8 @@ All notable changes to this project are documented here. The format follows
 - `backup-size` and `files-get`, data the link sends out with no lock, made by the tablet's own `du`, `df` and `cat`
   with the script's arguments, so the bytes are the same; the harness compares them whole, cut-off runs included,
   with the script's quirks kept.
+- `backup`, under the lock the script hands over: the documents and the settings without their Wi-Fi networks as
+  one tar, made by the tablet's own `tar` and `awk` with the script's arguments, so a backup is the same byte for
+  byte but for the time of the settings' fresh copy.
 - The equivalence harness: CI runs rmfakecloud-rs's `tablet/link.sh`, at the commit and sha256 `tests/link.sh.pin`
   names, and rmlink side by side under BusyBox and compares each line and exit code.
