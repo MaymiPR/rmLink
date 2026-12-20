@@ -11,6 +11,10 @@ publish = false
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 
+# a panic aborts in the harness's build too, as in the tablets' (release) build: no destructor runs, only the panic hook
+[profile.dev]
+panic = "abort"
+
 [profile.release]
 opt-level = "s"
 lto = true
