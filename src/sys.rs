@@ -218,11 +218,27 @@ mod tests {
 
     #[test]
     fn a_program_s_output_and_code_are_the_shell_s() {
-        assert_eq!(output(OsStr::new("sh"), &["-c", "printf 'a\\0b'; exit 3"]), (b"a\0b".to_vec(), 3));
+        assert_eq!(
+            output(OsStr::new("sh"), &["-c", "printf 'a\\0b'; exit 3"]),
+            (b"a\0b".to_vec(), 3)
+        );
         assert_eq!(output(OsStr::new("/nowhere/at-all"), &[] as &[&str]).1, 127);
-        assert_eq!(output(OsStr::new("sh"), &["-c", "kill -TERM $$"]).1, 128 + 15);
-        assert_eq!(call(OsStr::new("sh"), &["-c", "exit 4"], To::Nowhere, Some(Path::new("/"))), 4);
-        assert!(which("sh").is_some_and(|p| executable(&p)) && which("no-such-tool-here").is_none());
+        assert_eq!(
+            output(OsStr::new("sh"), &["-c", "kill -TERM $$"]).1,
+            128 + 15
+        );
+        assert_eq!(
+            call(
+                OsStr::new("sh"),
+                &["-c", "exit 4"],
+                To::Nowhere,
+                Some(Path::new("/"))
+            ),
+            4
+        );
+        assert!(
+            which("sh").is_some_and(|p| executable(&p)) && which("no-such-tool-here").is_none()
+        );
         assert_eq!(path_of(b"/home/root/a b"), PathBuf::from("/home/root/a b"));
     }
 }
