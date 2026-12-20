@@ -122,16 +122,22 @@ pub const ACTIONS: &[Action] = &[
         words: (0, 0),
         run: |_| conf_read(),
     },
+    // Slice 7 takes this name over with its writing verbs: it moves the row into its own table in the same pull
+    // request and calls this function for the read-only word.
     Action {
         name: "tailscale-setup",
         words: (1, 1),
         run: |w| one(w, "tailscale-setup", "state", tailscale_state),
     },
+    // Slice 7 takes this name over with its writing verbs: it moves the row into its own table in the same pull
+    // request and calls this function for the read-only word.
     Action {
         name: "tailnet-ssh",
         words: (1, 1),
         run: |w| one(w, "tailnet-ssh", "state", tailnet_ssh_state),
     },
+    // Slice 7 takes this name over with its writing verbs: it moves the row into its own table in the same pull
+    // request and calls this function for the read-only word.
     Action {
         name: "keepawake",
         words: (1, 1),
@@ -1364,7 +1370,7 @@ fn conf_read() -> u8 {
 }
 
 /// `tailscale-setup state`: how the link's own Tailscale stands and how its last setup went.
-fn tailscale_state() -> u8 {
+pub fn tailscale_state() -> u8 {
     let v = keep(&read(&format!("{TS}/version")).unwrap_or_default(), |c| {
         c.is_ascii_digit() || c == b'.'
     });
@@ -1395,7 +1401,7 @@ fn tailscale_state() -> u8 {
 }
 
 /// `tailnet-ssh state`: the link's own dropbear on the tailnet address, and whether Tailscale SSH answers there.
-fn tailnet_ssh_state() -> u8 {
+pub fn tailnet_ssh_state() -> u8 {
     let hooked = yes_no(sys::at(SSH_HOOK).is_file());
     // `ip -4 -o addr show tailscale0 | awk '{ print $4 }' | cut -d/ -f1 | tr -dc '0-9.'`
     let ip = said("ip", &["-4", "-o", "addr", "show", "tailscale0"]);
@@ -1450,7 +1456,7 @@ fn run_ssh(line: &[u8]) -> bool {
 }
 
 /// `keepawake status`: rmKeepAwake's own status line, or the line it says when it is not there, with its exit code.
-fn keepawake_status() -> u8 {
+pub fn keepawake_status() -> u8 {
     let bin = sys::at(KEEPAWAKE);
     if !sys::executable(&bin) {
         say(b"rmkeepawake status installed=no switch=off holding=no reasons=none until=0 poked=0");
