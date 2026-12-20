@@ -15,7 +15,7 @@ use super::Action;
 use crate::safety::{self, Held, Started, Stopped};
 use crate::{say, sys};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -72,35 +72,6 @@ fn no(line: &str, code: u8) -> u8 {
 /// The dispatcher's refusal of a word of the wrong form, before the lock.
 fn nope(action: &str) -> u8 {
     no(&format!("homecloud-link: {action} takes other words"), 2)
-}
-
-/// Bytes to the output as they are (a tool's own lines); a closed output ends the program as `say` does.
-fn pass(bytes: &[u8]) {
-    let mut out = std::io::stdout().lock();
-    if out.write_all(bytes).and_then(|()| out.flush()).is_err() {
-        std::process::exit(1);
-    }
-}
-
-/// `[ -f path ]`: a regular file, through a link.
-fn is_file(p: &Path) -> bool {
-    p.is_file()
-}
-
-/// `[ -x path ]` for a file.
-fn executable(p: &Path) -> bool {
-    let Ok(m) = fs::metadata(p) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        m.is_file() && m.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        m.is_file()
-    }
 }
 
 /// BusyBox's message for a tool that failed on a path, which the shell lets through to the server.
@@ -174,13 +145,6 @@ fn sync() {
     }
 }
 
-/// `path` with a suffix: `xochitl.conf.homecloud` and the like.
-fn with(path: &Path, suffix: &str) -> PathBuf {
-    let mut s = path.as_os_str().to_owned();
-    s.push(suffix);
-    PathBuf::from(s)
-}
-
 /// The copy of xochitl.conf kept before a change, in the link's backup folder, mode 600: its path, or None when it
 /// could not be kept (the tool's line said).
 fn keep_copy(conf: &Path, backups: &Path) -> Option<PathBuf> {
@@ -195,7 +159,7 @@ fn keep_copy(conf: &Path, backups: &Path) -> Option<PathBuf> {
 /// The five newest copies stay (`prune_copies`).
 fn prune(backups: &Path) {
     for old in conf::old_copies(backups) {
-        let _ = fs::remove_file(old);
+        sys::rm_f(&old);
     }
 }
 
@@ -289,7 +253,7 @@ fn change(what: Change) -> u8 {
     };
     let conf = sys::at(CONF);
     let backups = sys::at(BACKUPS);
-    if !is_file(&conf) {
+    if !Path::is_file(&conf) {
         return no("homecloud-link: the tablet has no xochitl.conf", 4);
     }
     let mut value = Vec::new();
@@ -336,7 +300,7 @@ fn change(what: Change) -> u8 {
     let Some(kept) = keep_copy(&conf, &backups) else {
         return no(NOT_KEPT, 4);
     };
-    let new = with(&conf, ".homecloud");
+    let new = sys::with_suffix(&conf, ".homecloud");
     // stop_ui, then the crash check and the reset of link.sh's arm, which the core's start does: nothing between
     // them calls systemd, so the order the tablet sees is the same
     let stopped = match stop(&held) {
@@ -347,9 +311,9 @@ fn change(what: Change) -> u8 {
         return r.report();
     }
     let mut failed: Option<&str> = None;
-    let _ = fs::remove_file(&new);
+    sys::rm_f(&new);
     // the file as the interface wrote it on its way out, to put back when it does not run with the change
-    let before = with(&conf, ".homecloud-before");
+    let before = sys::with_suffix(&conf, ".homecloud-before");
     let have_before = cp_p(&conf, &before);
     if !have_before {
         failed = Some("xochitl.conf could not be kept as it was, so nothing was changed");
@@ -366,7 +330,7 @@ fn change(what: Change) -> u8 {
                     sync();
                     mv(&new, &conf);
                 } else {
-                    let _ = fs::remove_file(&new);
+                    sys::rm_f(&new);
                     failed = Some(
                         "xochitl.conf did not come out as one changed line, so nothing was changed",
                     );
@@ -385,7 +349,7 @@ fn change(what: Change) -> u8 {
                         failed = Some("the copy could not be put back");
                     }
                 } else {
-                    let _ = fs::remove_file(&new);
+                    sys::rm_f(&new);
                     failed = Some("the copy could not be put back");
                 }
             }
@@ -424,7 +388,7 @@ fn change(what: Change) -> u8 {
         );
     }
     if have_before {
-        let _ = fs::remove_file(&before);
+        sys::rm_f(&before);
     }
     prune(&backups);
     if let Some(f) = failed {
@@ -444,32 +408,6 @@ fn change(what: Change) -> u8 {
         crashed(up)
     );
     last(held, line)
-}
-
-/// The picture from the input, at most 8 MiB, into `<picture>.homecloud`, kept only when its sha256 is `sum`
-/// (`receive`): false, with the line said, when it did not arrive whole.
-fn receive(picture: &Path, sum: &str) -> bool {
-    use sha2::{Digest, Sha256};
-    let part = with(picture, ".homecloud");
-    let _ = fs::remove_file(&part);
-    let mut bytes = Vec::new();
-    let _ = std::io::stdin()
-        .lock()
-        .take(8 * 1024 * 1024)
-        .read_to_end(&mut bytes);
-    let got: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    if fs::write(&part, &bytes).is_err() || bytes.is_empty() || got != sum {
-        let _ = fs::remove_file(&part);
-        eprintln!(
-            "homecloud-link: {} did not arrive whole; the old file stays",
-            picture.display()
-        );
-        return false;
-    }
-    true
 }
 
 fn sleep_screen(words: &[&str]) -> u8 {
@@ -496,17 +434,17 @@ fn sleep_screen(words: &[&str]) -> u8 {
         return r.report();
     }
     mkdir_p(&backups);
-    let part = with(&picture, ".homecloud");
+    let part = sys::with_suffix(&picture, ".homecloud");
     let value: Vec<u8> = if arg != "reset" {
-        if !receive(&picture, arg) {
-            return 4;
+        if let Err(r) = sys::receive(&held, &picture, 8 * 1024 * 1024, arg, &mut std::io::stdin().lock()) {
+            return r.report();
         }
         let mut head = [0u8; 8];
         let n = fs::File::open(&part)
             .and_then(|mut f| f.read(&mut head))
             .unwrap_or(0);
         if !conf::is_png(&head[..n]) {
-            let _ = fs::remove_file(&part);
+            sys::rm_f(&part);
             return no("homecloud-link: that is not a PNG", 4);
         }
         picture.as_os_str().as_encoded_bytes().to_vec()
@@ -514,7 +452,7 @@ fn sleep_screen(words: &[&str]) -> u8 {
         Vec::new()
     };
     if keep_copy(&conf, &backups).is_none() {
-        let _ = fs::remove_file(&part);
+        sys::rm_f(&part);
         return no(NOT_KEPT, 4);
     }
     prune(&backups);
@@ -530,15 +468,15 @@ fn sleep_screen(words: &[&str]) -> u8 {
     // line may differ, and the new picture takes the old one's place only with it
     let now = fs::read(&conf).unwrap_or_default();
     let out = conf::sleep_screen(&now, &value);
-    let new = with(&conf, ".homecloud");
+    let new = sys::with_suffix(&conf, ".homecloud");
     let written = fs::write(&new, &out).is_ok();
-    let before = with(&picture, ".before");
+    let before = sys::with_suffix(&picture, ".before");
     let (mut changed, mut moved) = (false, false);
-    let _ = fs::remove_file(&before);
+    sys::rm_f(&before);
     if written && conf::without_sleep_screen(&now) == conf::without_sleep_screen(&out) {
         sync();
         let placed = value.is_empty() || {
-            moved = (!is_file(&picture) || cp_p(&picture, &before)) && mv(&part, &picture);
+            moved = (!Path::is_file(&picture) || cp_p(&picture, &before)) && mv(&part, &picture);
             moved
         };
         if placed {
@@ -548,21 +486,21 @@ fn sleep_screen(words: &[&str]) -> u8 {
     }
     if changed {
         if value.is_empty() {
-            let _ = fs::remove_file(&picture);
+            sys::rm_f(&picture);
         }
     } else {
-        let _ = fs::remove_file(&new);
-        let _ = fs::remove_file(&part);
+        sys::rm_f(&new);
+        sys::rm_f(&part);
         // the picture as it was: the old one back, or none when there was none
         if moved {
-            if is_file(&before) {
+            if Path::is_file(&before) {
                 mv(&before, &picture);
             } else {
-                let _ = fs::remove_file(&picture);
+                sys::rm_f(&picture);
             }
         }
     }
-    let _ = fs::remove_file(&before);
+    sys::rm_f(&before);
     let up = stopped.start_ui();
     if !changed {
         return no(
@@ -590,7 +528,7 @@ fn unpair(_: &[&str]) -> u8 {
     };
     let conf = sys::at(CONF);
     let backups = sys::at(BACKUPS);
-    if !is_file(&conf) {
+    if !Path::is_file(&conf) {
         return no("homecloud-link: the tablet has no xochitl.conf", 4);
     }
     // a tablet that holds neither token is left as it is, its interface not restarted
@@ -616,7 +554,7 @@ fn unpair(_: &[&str]) -> u8 {
     }
     // every other line as it was, the file whole before it takes the old one's place; grep -Ev keeping no line
     // fails, and the file stays (a xochitl.conf of the two tokens only is never unpaired)
-    let new = with(&conf, ".homecloud");
+    let new = sys::with_suffix(&conf, ".homecloud");
     let now = fs::read(&conf).unwrap_or_default();
     let mut changed = false;
     if cp_p(&conf, &new) {
@@ -628,7 +566,7 @@ fn unpair(_: &[&str]) -> u8 {
         }
     }
     if !changed {
-        let _ = fs::remove_file(&new);
+        sys::rm_f(&new);
     }
     let up = stopped.start_ui();
     if !changed {
@@ -741,7 +679,7 @@ fn tool_run(action: &str, tool: &str, limit: u32, lines: usize) -> u8 {
         Err(r) => return r.report(),
     };
     let tool = sys::at(tool);
-    if !executable(&tool) {
+    if !sys::executable(&tool) {
         let name = tool
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -768,7 +706,7 @@ fn tool_run(action: &str, tool: &str, limit: u32, lines: usize) -> u8 {
                 .try_clone()
                 .map(Stdio::from)
                 .unwrap_or_else(|_| Stdio::null());
-            Command::new("timeout")
+            Command::new(sys::tool("timeout"))
                 .arg(limit.to_string())
                 .arg(&tool)
                 .stdin(Stdio::null())
@@ -792,8 +730,8 @@ fn tool_run(action: &str, tool: &str, limit: u32, lines: usize) -> u8 {
     if let Err(r) = held.go_on() {
         return r.report();
     }
-    pass(tail(&fs::read(&out).unwrap_or_default(), lines));
-    let _ = fs::remove_file(&out);
+    crate::say_bytes(tail(&fs::read(&out).unwrap_or_default(), lines));
+    sys::rm_f(&out);
     let up = stopped.start_ui();
     let line = format!(
         "homecloud-link {action} code={code} {}{}",

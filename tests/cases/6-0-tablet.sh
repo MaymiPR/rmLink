@@ -53,7 +53,9 @@ STAND
 #!/bin/sh
 [ "\$1" = xochitl ] && [ -f "$root/ui/active" ] && echo 4242
 STAND
-    chmod +x "$root/bin/systemctl" "$root/bin/pidof"
+    # the tablet's timeout, which rmlink runs from the test folder's bin as every tool there (sys::tool)
+    printf '#!/bin/sh\nexec busybox timeout "$@"\n' > "$root/bin/timeout"
+    chmod +x "$root/bin/systemctl" "$root/bin/pidof" "$root/bin/timeout"
     sed -i -e "s#date -u +#$root/bin/date -u +#g" "$root/link.sh"
 }
 
