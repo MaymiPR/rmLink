@@ -14,6 +14,7 @@ use super::Action;
 use crate::{facts, sys};
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const CONF: &str = "/home/root/.config/remarkable/xochitl.conf";
@@ -35,43 +36,121 @@ const JOURNAL: &str = "/home/root/.homecloud/swap.journal";
 const SSH_HOOK: &str = "/home/root/xovi/scripts/post-start/homecloud-ssh.sh";
 
 pub const ACTIONS: &[Action] = &[
-    Action { name: "token", run: |w| none(w, "token", token) },
-    Action { name: "installed", run: |w| none(w, "installed", installed) },
-    Action { name: "templates", run: |w| none(w, "templates", templates) },
-    Action { name: "program", run: |w| none(w, "program", program) },
-    Action { name: "tripletap-version", run: |w| none(w, "tripletap-version", tripletap_version) },
-    Action { name: "system", run: |w| none(w, "system", system) },
-    Action { name: "pieces", run: |w| none(w, "pieces", pieces) },
-    Action { name: "configs", run: |w| none(w, "configs", configs) },
-    Action { name: "clients", run: |w| none(w, "clients", clients) },
-    Action { name: "steady", run: |w| none(w, "steady", steady) },
-    Action { name: "vellum-state", run: |w| none(w, "vellum-state", vellum_state) },
-    Action { name: "vellum-log", run: |w| none(w, "vellum-log", vellum_log) },
-    Action { name: "os-state", run: |w| none(w, "os-state", os_state) },
-    Action { name: "files-list", run: |w| none(w, "files-list", || files_list(&mut std::io::stdin().lock())) },
-    Action { name: "replaced-list", run: |w| none(w, "replaced-list", replaced_list) },
-    Action { name: "conf-read", run: |w| none(w, "conf-read", conf_read) },
-    Action { name: "tailscale-setup", run: |w| one(w, "tailscale-setup", "state", tailscale_state) },
-    Action { name: "tailnet-ssh", run: |w| one(w, "tailnet-ssh", "state", tailnet_ssh_state) },
-    Action { name: "keepawake", run: |w| one(w, "keepawake", "status", keepawake_status) },
+    Action {
+        name: "token",
+        words: (0, 0),
+        run: |_| token(),
+    },
+    Action {
+        name: "installed",
+        words: (0, 0),
+        run: |_| installed(),
+    },
+    Action {
+        name: "templates",
+        words: (0, 0),
+        run: |_| templates(),
+    },
+    Action {
+        name: "program",
+        words: (0, 0),
+        run: |_| program(),
+    },
+    Action {
+        name: "tripletap-version",
+        words: (0, 0),
+        run: |_| tripletap_version(),
+    },
+    Action {
+        name: "system",
+        words: (0, 0),
+        run: |_| system(),
+    },
+    Action {
+        name: "pieces",
+        words: (0, 0),
+        run: |_| pieces(),
+    },
+    Action {
+        name: "configs",
+        words: (0, 0),
+        run: |_| configs(),
+    },
+    Action {
+        name: "clients",
+        words: (0, 0),
+        run: |_| clients(),
+    },
+    Action {
+        name: "steady",
+        words: (0, 0),
+        run: |_| steady(),
+    },
+    Action {
+        name: "vellum-state",
+        words: (0, 0),
+        run: |_| vellum_state(),
+    },
+    Action {
+        name: "vellum-log",
+        words: (0, 0),
+        run: |_| vellum_log(),
+    },
+    Action {
+        name: "os-state",
+        words: (0, 0),
+        run: |_| os_state(),
+    },
+    Action {
+        name: "files-list",
+        words: (0, 0),
+        run: |_| files_list_input(),
+    },
+    Action {
+        name: "replaced-list",
+        words: (0, 0),
+        run: |_| replaced_list(),
+    },
+    Action {
+        name: "conf-read",
+        words: (0, 0),
+        run: |_| conf_read(),
+    },
+    Action {
+        name: "tailscale-setup",
+        words: (1, 1),
+        run: |w| one(w, "tailscale-setup", "state", tailscale_state),
+    },
+    Action {
+        name: "tailnet-ssh",
+        words: (1, 1),
+        run: |w| one(w, "tailnet-ssh", "state", tailnet_ssh_state),
+    },
+    Action {
+        name: "keepawake",
+        words: (1, 1),
+        run: |w| one(w, "keepawake", "status", keepawake_status),
+    },
 ];
 
-/// An action of no words, refused with the script's line when it is given some.
-fn none(words: &[&str], name: &str, run: impl FnOnce() -> u8) -> u8 {
-    if words.is_empty() {
-        run()
-    } else {
-        fail(&format!("homecloud-link: {name} takes 0 to 0 words"), 2)
-    }
+/// `files-list`, its folder read from the input.
+fn files_list_input() -> u8 {
+    files_list(&mut std::io::stdin().lock())
 }
 
 /// An action of one word whose read-only form is this slice's (`state`, `status`); its other words write, and are
 /// the slices' that port them (the script runs them until then and never hands them here).
-fn one(words: &[&str], name: &str, read: &str, run: impl FnOnce() -> u8) -> u8 {
-    match words {
-        [w] if *w == read => run(),
-        [_] => fail(&format!("rmlink: {name} {} is not this program's yet", words[0]), 2),
-        _ => fail(&format!("homecloud-link: {name} takes 1 to 1 words"), 2),
+fn one(words: &[&str], name: &str, read: &str, run: fn() -> u8) -> u8 {
+    if words == [read] {
+        run()
+    } else {
+        fail(
+            &format!(
+                "rmlink: {name} {} is not this program's yet",
+                words.join(" ")
+            ),
+            2,
+        )
     }
 }
 
@@ -147,9 +226,7 @@ fn sum_or_none(path: &str) -> String {
 /// A program's output, its trailing line breaks gone (`$(...)`): empty when it cannot be run.
 fn said(tool: impl AsRef<OsStr>, args: &[&str]) -> Vec<u8> {
     let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-    chomp(
-        sys::output(tool.as_ref(), &args).0,
-    )
+    chomp(sys::output(tool.as_ref(), &args).0)
 }
 
 /// Whether a program ends with exit code 0.
@@ -361,10 +438,7 @@ fn ts_up() -> &'static str {
         sys::executable(&v).then_some(v)
     });
     let Some(cli) = cli else { return "none" };
-    let out = sys::output_within(10,
-        cli.as_os_str(),
-        &["status".as_ref(), "--json".as_ref()],
-    ).0;
+    let out = sys::output_within(10, cli.as_os_str(), &["status", "--json"]).0;
     if lines(&out).iter().any(|l| backend_running(l)) {
         "up"
     } else {
@@ -514,7 +588,7 @@ fn apk_version(db: &[u8], name: &[u8]) -> Vec<u8> {
 /// The script's `rs_said`: a Rust tool's version from its status line (which only reads), "+repair" when the line
 /// says repair=needed, unknown when it says no version.
 fn rs_said(program: &Path, name: &str) -> Vec<u8> {
-    let out = sys::output_within(10, program.as_os_str(), &["status".as_ref()]).0;
+    let out = sys::output_within(10, program.as_os_str(), &["status"]).0;
     let head = format!("{name} status ");
     let line = lines(&out)
         .into_iter()
