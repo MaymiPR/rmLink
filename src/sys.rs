@@ -92,7 +92,8 @@ pub fn run(name: &str, args: &[&OsStr]) -> String {
 
 /// A program's standard output and exit code, its errors left out; nothing and 127 when it cannot be run.
 pub fn output<S: AsRef<OsStr>>(program: &OsStr, args: &[S]) -> (String, i32) {
-    match Command::new(program)
+    end_if_ended();
+    let got = match Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -103,7 +104,9 @@ pub fn output<S: AsRef<OsStr>>(program: &OsStr, args: &[S]) -> (String, i32) {
             code(o.status),
         ),
         Err(e) => (String::new(), missing(&e)),
-    }
+    };
+    end_if_ended();
+    got
 }
 
 /// Where a called program's output and errors go: as the script's `>/dev/null 2>&1`, its `2>/dev/null`, or both to the
@@ -125,7 +128,8 @@ pub fn call<S: AsRef<OsStr>>(program: &OsStr, args: &[S], to: To) -> i32 {
         To::Output => (Stdio::inherit(), Stdio::null()),
         To::Both => (Stdio::inherit(), Stdio::inherit()),
     };
-    match Command::new(program)
+    end_if_ended();
+    let got = match Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(out)
@@ -134,7 +138,9 @@ pub fn call<S: AsRef<OsStr>>(program: &OsStr, args: &[S], to: To) -> i32 {
     {
         Ok(s) => code(s),
         Err(e) => missing(&e),
-    }
+    };
+    end_if_ended();
+    got
 }
 
 fn code(s: std::process::ExitStatus) -> i32 {
@@ -177,8 +183,8 @@ pub fn chmod(path: &Path, mode: u32) {
     let _ = (path, mode);
 }
 
-/// One line to the output. The server may have gone (a dropped link closes the output): then the program ends at
-/// once with exit code 1, as on TERM, and writes nothing more.
+/// One line to the output. The server may have gone (a dropped link closes the output): then the run ends at once
+/// with exit code 1 through `end`, as the script's trap on PIPE does, and writes nothing more.
 pub fn say(line: &str) {
     say_raw(format!("{line}\n").as_bytes());
 }
@@ -188,52 +194,91 @@ pub fn say_raw(bytes: &[u8]) {
     use std::io::Write;
     let mut out = std::io::stdout().lock();
     if out.write_all(bytes).and_then(|()| out.flush()).is_err() {
-        std::process::exit(1);
+        drop(out);
+        end();
     }
 }
 
-#[cfg(target_os = "linux")]
-static PART: std::sync::atomic::AtomicPtr<libc::c_char> =
-    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+static ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-#[cfg(target_os = "linux")]
-extern "C" fn cut_off(_: libc::c_int) {
-    let p = PART.load(std::sync::atomic::Ordering::SeqCst);
-    // SAFETY: unlink and _exit are async-signal-safe; p is null or a C string leaked by upload_part, never freed
-    unsafe {
-        if !p.is_null() {
-            libc::unlink(p);
-        }
-        libc::_exit(1);
-    }
+/// What a run that is ended still owes the tablet, in the order of the script's `finish`: the crash guard lifted,
+/// then the part of an upload removed.
+struct Owed {
+    unguard: Option<fn()>,
+    part: Option<PathBuf>,
 }
 
-/// The file an upload is writing, removed when the run is ended (TERM, HUP, INT or PIPE, as the script's trap) before
-/// it is handed on; None once it is handed on or removed. A run that is ended exits with 1, as the script's.
-pub fn upload_part(path: Option<&Path>) {
+static OWED: std::sync::Mutex<Owed> = std::sync::Mutex::new(Owed {
+    unguard: None,
+    part: None,
+});
+
+fn owed() -> std::sync::MutexGuard<'static, Owed> {
+    OWED.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(target_os = "linux")]
+extern "C" fn on_signal(_: libc::c_int) {
+    // only a flag: the run ends at its next step, as a shell runs its trap once the tool in front has ended
+    ENDED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The script's `trap 'exit 1' HUP INT TERM PIPE` with `finish` on the way out: from here a signal ends the run with
+/// exit code 1, once the tool it waits on has ended, after what it owes is done. A read of the input is cut short by
+/// it (no restart), so an upload ends at once.
+pub fn trap_ends() {
     #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        use std::sync::atomic::Ordering;
-        let new = path
-            .and_then(|p| std::ffi::CString::new(p.as_os_str().as_bytes()).ok())
-            .map_or(std::ptr::null_mut(), std::ffi::CString::into_raw);
-        // the one before is left: the handler may hold it, and it is a few bytes once a run
-        PART.store(new, Ordering::SeqCst);
-        if !new.is_null() {
-            // SAFETY: the handler only reads PART, unlinks and exits; installing it has no preconditions
-            unsafe {
-                for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGPIPE] {
-                    libc::signal(
-                        sig,
-                        cut_off as extern "C" fn(libc::c_int) as libc::sighandler_t,
-                    );
-                }
-            }
+    // SAFETY: the handler only stores to an atomic; sigaction is given a zeroed struct with its handler and an empty
+    // mask, and no SA_RESTART, so a blocked read returns EINTR
+    unsafe {
+        let mut act: libc::sigaction = std::mem::zeroed();
+        act.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        libc::sigemptyset(&mut act.sa_mask);
+        for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGPIPE] {
+            libc::sigaction(sig, &act, std::ptr::null_mut());
         }
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = path;
+}
+
+/// Whether a signal ended the run.
+pub fn ended() -> bool {
+    ENDED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Ends the run with exit code 1 when a signal came, after what it owes.
+pub fn end_if_ended() {
+    if ended() {
+        end();
+    }
+}
+
+/// The way out of an ended run: the crash guard lifted, the upload's part removed, exit code 1.
+pub fn end() -> ! {
+    // what it owes is done once, by the tools it calls too
+    ENDED.store(false, std::sync::atomic::Ordering::SeqCst);
+    let (unguard, part) = {
+        let mut o = owed();
+        (o.unguard.take(), o.part.take())
+    };
+    if let Some(f) = unguard {
+        f();
+    }
+    if let Some(p) = part {
+        let _ = std::fs::remove_file(p);
+    }
+    std::process::exit(1)
+}
+
+/// The file an upload is writing, removed when the run is ended before it is handed on; None once it is handed on or
+/// removed.
+pub fn upload_part(path: Option<&Path>) {
+    owed().part = path.map(Path::to_path_buf);
+}
+
+/// What lifts the crash guard when the run is ended while it holds; None once it is lifted or kept for a restart.
+pub fn guarded(unguard: Option<fn()>) {
+    owed().unguard = unguard;
 }
 
 /// The program ends with the link's script that runs it: TERM when the script is gone, even when it was killed with

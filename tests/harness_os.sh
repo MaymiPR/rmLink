@@ -30,12 +30,12 @@ os_fresh() {
     stand usr/sbin/swupdate-from-image-file "echo \"swupdate \$*\" >> \"$log\""
     # a df that puts a long device name on a line of its own, as BusyBox does without -P: the room is read anyway
     stand bin/df "echo \"df \$*\" >> \"$log\"; echo 'Filesystem           1K-blocks      Used Available Use% Mounted on'; echo /dev/mapper/home-of-the-tablet; echo \"                      30000000   1000000 \$(cat \"$root/free\") 4% /home\""
-    stand bin/e2fsck "echo \"e2fsck \$*\" >> \"$log\"; exit \$(cat \"$root/fsck\")"
+    stand bin/e2fsck "echo \"e2fsck \$*\" >> \"$log\"; [ -f \"$root/slow-e2fsck\" ] && sleep 3; exit \$(cat \"$root/fsck\")"
     stand bin/mount "echo \"mount \$*\" >> \"$log\"; [ -f \"$root/standby\" ] || exit 32; mkdir -p \"\$4/etc\"; echo \"IMG_VERSION=\\\"\$(cat \"$root/standby\")\\\"\" > \"\$4/etc/os-release\""
     stand bin/umount "echo \"umount \$*\" >> \"$log\"; rm -rf \"\$1/etc\""
     stand bin/fuser "echo \"fuser \$*\" >> \"$log\"; [ -f \"$root/held\" ]"
-    stand bin/mmc "echo \"mmc \$*\" >> \"$log\"; [ -f \"$root/mmcfail\" ] && exit 1; case \"\$3\" in 1) echo /dev/mmcblk0p2 ;; 2) echo /dev/mmcblk0p3 ;; esac > \"$root/next\""
-    stand bin/systemd-run "echo \"systemd-run \$*\" >> \"$log\"; [ -f \"$root/runfail\" ] && exit 1; echo active > \"$root/unitstate\"; echo running > \"$root/unitsub\""
+    stand bin/mmc "echo \"mmc \$*\" >> \"$log\"; [ -f \"$root/slow-mmc\" ] && sleep 3; [ -f \"$root/mmcfail\" ] && exit 1; case \"\$3\" in 1) echo /dev/mmcblk0p2 ;; 2) echo /dev/mmcblk0p3 ;; esac > \"$root/next\""
+    stand bin/systemd-run "echo \"systemd-run \$*\" >> \"$log\"; [ -f \"$root/slow-systemd-run\" ] && sleep 3; [ -f \"$root/runfail\" ] && exit 1; echo active > \"$root/unitstate\"; echo running > \"$root/unitsub\""
     stand bin/systemctl "case \"\$1 \$3\" in
     'show ActiveState') cat \"$root/unitstate\" 2>/dev/null || echo inactive ;;
     'show SubState') cat \"$root/unitsub\" 2>/dev/null ;;
@@ -43,6 +43,7 @@ os_fresh() {
     *) echo \"systemctl \$*\" >> \"$log\"
        [ \"\$1\" = stop ] && rm -f \"$root/unitstate\" \"$root/unitsub\"
        [ \"\$1 \$2\" = 'mask --runtime' ] && [ -f \"$root/maskfail\" ] && exit 1
+       [ \"\$1\" = reboot ] && [ -f \"$root/slow-reboot\" ] && sleep 3
        [ \"\$1\" = reboot ] && [ -f \"$root/rebootfail\" ] && exit 1
        true ;;
 esac"
@@ -203,6 +204,12 @@ os_fresh
 echo 'IMG_VERSION="3.20.0.1"' > "$root/etc/os-release"
 refuse 4 "os-install on 3.20" "$image" os-install "$size" "$sum"
 os_fresh
+echo 'IMG_VERSION="none"' > "$root/etc/os-release"
+case_os "os-install on a version that is not a number (awk compares it as text)" "$image" os-install "$size" "$sum"
+os_fresh
+echo 'IMG_VERSION="2.x"' > "$root/etc/os-release"
+case_os "os-install on 2.x" "$image" os-install "$size" "$sum"
+os_fresh
 echo failed > "$root/unitstate"
 refuse 4 "os-install after an install that was not read" "$image" os-install "$size" "$sum"
 os_fresh
@@ -274,6 +281,14 @@ refuse 4 "os-install: an image of another sum" "$image" os-install "$size" "$(ec
 os_fresh
 : > "$root/runfail"
 refuse 4 "os-install: the updater does not start" "$image" os-install "$size" "$sum"
+# a size with a leading 0: octal in the arithmetic, so the wrong count of blocks is read, and never the size stat says
+os_fresh
+refuse 4 "os-install with a size of a leading 0" "$image" os-install "0$size" "$sum"
+os_fresh
+refuse 4 "os-install with the size of another image" "$image" os-install "$((size - 1))" "$sum"
+# a size of 0 with the sum of nothing is a whole image to the script: the updater gets an empty file (a quirk)
+os_fresh
+case_os "os-install of an empty image (a quirk: the updater refuses it itself)" - os-install 0 "$(printf '' | sha256sum | cut -d' ' -f1)"
 # an install that starts: the image kept for the updater, its unit started, then one at a time
 os_fresh
 case_os "os-install of a whole image" "$image" os-install "$size" "$sum"
@@ -311,6 +326,15 @@ os_fresh
 echo failed > "$root/unitstate"
 echo 'Image invalid or corrupted' > "$root/unitlog"
 case_os "os-done after an install that failed" - os-done
+os_fresh
+echo failed > "$root/unitstate"
+printf 'Signature verification failed\nImage invalid or corrupted. Not installing ...\n' > "$root/unitlog"
+case_os "os-done after the updater refused the image's signature" - os-done
+os_fresh
+echo /dev/mmcblk0p2 > "$root/next"
+echo failed > "$root/unitstate"
+printf 'Signature verification failed\n' > "$root/unitlog"
+refuse 4 "os-reboot after the updater refused the image's signature" - os-reboot 2 "3.28.0.2/$boot0"
 os_fresh
 echo failed > "$root/unitstate"
 rm "$root/standby"
@@ -468,5 +492,57 @@ cut_off() { # name, words...
 }
 os_fresh
 cut_off "os-install cut off while the image arrives" os-install "$size" "$sum"
+
+# a run ended (TERM) while a slot tool runs: the script's trap waits for the tool, then ends with 1, lifts the crash
+# guard and removes the image; the same output, exit code, tools and files on both sides
+cut_mid() { # name, the tool made slow, input, words...
+    local name=$1 slow=$2 input=$3 base="$root.base" s_out s_code=0 s_log s_left a_out a_code=0 a_log a_left pid
+    shift 3
+    [ "$input" != - ] || input=/dev/null
+    : > "$root/slow-$slow"
+    rm -rf "$base"
+    cp -a "$root" "$base"
+    : > "$root/log"
+    SSH_ORIGINAL_COMMAND="$*" sh "$root/link.sh" rmfakecloud-link-test < "$input" > "$root.out" 2>&1 &
+    pid=$!
+    sleep 1
+    pkill -TERM -f "sh $root/link.sh" || true
+    wait "$pid" || s_code=$?
+    sleep 3
+    s_out=$(cat "$root.out")
+    s_log=$(sed "s#$root##g" "$root/log")
+    s_left=$(left_behind)
+    rm -rf "$root"
+    mv "$base" "$root"
+    : > "$root/log"
+    RMLINK_TEST_ROOT="$root" RMLINK_TEST_NOW="$now" PATH="$root/bin:$PATH" "$agent" "$@" < "$input" > "$root.out" 2>&1 &
+    pid=$!
+    sleep 1
+    pkill -TERM -x rmlink || true
+    wait "$pid" || a_code=$?
+    sleep 3
+    a_out=$(cat "$root.out")
+    a_log=$(sed "s#$root##g" "$root/log")
+    a_left=$(left_behind)
+    rm -f "$root.out"
+    if [ "$s_out" = "$a_out" ] && [ "$s_code" = "$a_code" ] && [ "$s_log" = "$a_log" ] && [ "$s_left" = "$a_left" ]; then
+        echo "same: $name: ($a_code) $a_out"
+    else
+        echo "DIFFERENT: $name"
+        printf '  link.sh (%s): %s\n  rmlink  (%s): %s\n' "$s_code" "$s_out" "$a_code" "$a_out"
+        [ "$s_log" = "$a_log" ] || { echo "  link.sh ran:"; printf '%s\n' "$s_log" | sed 's/^/    /'; echo "  rmlink ran:"; printf '%s\n' "$a_log" | sed 's/^/    /'; }
+        [ "$s_left" = "$a_left" ] || diff <(echo "$s_left") <(echo "$a_left") | sed 's/^/  left: /'
+        failed=1
+    fi
+}
+os_fresh
+cut_mid "os-check cut off while e2fsck runs" e2fsck - os-check 2
+os_fresh
+cut_mid "os-install cut off while the updater's unit starts (the image removed; a quirk)" systemd-run "$image" os-install "$size" "$sum"
+os_fresh
+cut_mid "os-switch cut off while mmc runs (the switch made, no line said)" mmc - os-switch 2 "3.28.0.2/$boot0"
+os_fresh
+echo /dev/mmcblk0p2 > "$root/next"
+cut_mid "os-reboot cut off while the restart is asked for (the crash guard lifted)" reboot - os-reboot 2 "3.28.0.2/$boot0"
 
 rm -f "$image" "$short" "$longer"

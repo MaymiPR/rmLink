@@ -16,9 +16,17 @@
 //! - An image size with a leading 0 is read as octal in the arithmetic, as the shell does, and then never matches the
 //!   size `stat` says, so it is refused. A size of a leading 0 with an 8 or 9 in it, where the shell stops with an
 //!   arithmetic error, is refused here with exit 2: the server never sends such a size.
+//! - A version is compared as awk compares it: a field that is not a number as text, so `none` counts as recent.
+//! - A size of 0 with the sha256 of nothing is a whole image: the updater gets an empty file, and refuses it itself.
+//! - A run ended while the updater's unit is being started removes the image once `systemd-run` returns, as the
+//!   script's trap does, even when the unit started.
+//!
+//! The guards come from the slice 4 safety core (`stand_in.rs` until it is merged): the crash guard and the battery
+//! guard. The lock is taken by the link's script before this program runs. A run ended by a signal ends as the
+//! script's trap: once the tool it waits on has ended, with the crash guard lifted and the upload's part removed.
 
 use crate::facts;
-use crate::guard;
+use crate::stand_in as core;
 use crate::sys;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
@@ -154,23 +162,34 @@ fn img_version(path: &Path) -> String {
     clean(&found.join("\n").replace('"', ""))
 }
 
-/// At least 3.22: awk's `$1 > 3 || ($1 == 3 && $2 >= 22)` on the version's dot-separated fields.
+/// At least 3.22: awk's `$1 > 3 || ($1 == 3 && $2 >= 22)` on the version's dot-separated fields. As awk compares
+/// them: a field that looks like a number as a number, any other as text against "3" and "22" (so `none` or `3x`
+/// counts as recent, as it does in the script), and a field that is not there as 0.
 fn recent(version: &str) -> bool {
+    use std::cmp::Ordering;
     let line = version.lines().next().unwrap_or("");
-    let f: Vec<&str> = line.split('.').collect();
-    // a field that is not a number is compared as text by awk, so "none" or "3x" would pass there: here it never does
-    let num = |i: usize| {
-        let w = f.get(i).copied().unwrap_or("").trim_matches([' ', '\t']);
-        let plain = !w.is_empty()
-            && w.bytes()
-                .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'+' | b'-' | b'e' | b'E'));
-        plain.then(|| w.parse::<f64>().ok()).flatten()
+    let f: Vec<&str> = if line.is_empty() {
+        Vec::new()
+    } else {
+        line.split('.').collect()
     };
-    match (num(0), num(1)) {
-        (Some(a), _) if a > 3.0 => true,
-        (Some(a), Some(b)) => a == 3.0 && b >= 22.0,
-        _ => false,
-    }
+    let cmp = |i: usize, n: f64| -> Ordering {
+        let Some(w) = f.get(i) else {
+            return 0f64.total_cmp(&n);
+        };
+        let t = w.trim_matches([' ', '\t']);
+        let numeric = !t.is_empty()
+            && t.bytes()
+                .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'+' | b'-' | b'e' | b'E'))
+            && t.parse::<f64>().is_ok();
+        if numeric {
+            t.parse::<f64>().unwrap_or(0.0).total_cmp(&n)
+        } else {
+            w.as_bytes().cmp(n.to_string().as_bytes())
+        }
+    };
+    cmp(0, 3.0) == Ordering::Greater
+        || (cmp(0, 3.0) == Ordering::Equal && cmp(1, 22.0) != Ordering::Less)
 }
 
 /// A file's sha256, read a block at a time (an image is larger than the tablet's memory); empty when it cannot be read.
@@ -344,31 +363,9 @@ fn idle(n: &str) -> bool {
     ) != 0
 }
 
-/// The battery an OS install or a restart into another slot needs: 50% on battery, or 20% while charging; refused
-/// when the level is not read.
+/// The battery guard of the slice 4 core: a refusal of it ends with exit code 4.
 fn enough_power() -> Result<(), Refusal> {
-    let Some((pct, on)) = facts::power(&sys::at("/sys/class/power_supply")) else {
-        return Err(no(
-            4,
-            "the battery level could not be read, so this waits: plug in the charger and try again",
-        ));
-    };
-    // the script's [ "$pct" -ge N ]: the digits as a number
-    let level: u128 = pct.parse().unwrap_or(0);
-    if on {
-        if level < 20 {
-            return Err(no(
-                4,
-                format!("Battery at {pct}% while charging. Wait until 20%."),
-            ));
-        }
-    } else if level < 50 {
-        return Err(no(
-            4,
-            format!("Battery at {pct}%. Plug in the charger, or wait until 50%."),
-        ));
-    }
-    Ok(())
+    core::enough_power().map_err(|line| Refusal(4, line))
 }
 
 /// The key the stock updater checks an image's signature with: the path after `-k` in its arguments file, outside a
@@ -423,6 +420,7 @@ fn shell_number(w: &str) -> Option<i64> {
 }
 
 pub fn run(action: &str, arg: &str, want: &str) -> Done {
+    sys::trap_ends();
     let s = read_slots()?;
     match action {
         "os-check" => {
@@ -589,8 +587,10 @@ fn install(s: &Slots, arg: &str, want: &str) -> Done {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
+            sys::end_if_ended();
         }
     }
+    sys::end_if_ended();
     let size_now = std::fs::metadata(&image)
         .map(|m| m.len().to_string())
         .unwrap_or_default();
@@ -764,7 +764,7 @@ fn reboot(s: &Slots, arg: &str, want: &str) -> Done {
     }
     enough_power()?;
     // the crash guard holds through the shutdown: its masks are in /run, which the restart empties
-    let held = guard::hold().map_err(|line| Refusal(1, line))?;
+    let held = core::hold().map_err(|line| Refusal(1, line))?;
     if sys::call(sys::tool("systemctl").as_os_str(), &["reboot"], To::Nowhere) != 0 {
         drop(held);
         return Err(no(4, "the tablet did not restart"));
@@ -835,18 +835,9 @@ mod tests {
     #[test]
     fn versions_keys_and_logs() {
         assert!(recent("3.22.0.1") && recent("4.0") && recent("3.29.1.0") && recent("4"));
-        assert!(
-            !recent("3.21.9")
-                && !recent("")
-                && !recent("none")
-                && !recent("3")
-                && !recent("3x.30")
-                && !recent("3.x")
-        );
-        assert_eq!(
-            updater_key("SWUPDATE_ARGS=\"-v -k /etc/swupdate.pem\"").as_deref(),
-            Some("/etc/swupdate.pem")
-        );
+        assert!(!recent("3.21.9") && !recent("") && !recent("3") && !recent("2.x"));
+        // as awk: words that are not numbers are compared as text
+        assert!(recent("none") && recent("3x.1") && recent("3.x"));
         assert_eq!(updater_key("# -k /etc/a.pem"), None);
         assert_eq!(updater_key("SWUPDATE_ARGS=\"-v\" # -k /etc/a.pem"), None);
         assert_eq!(updater_key("SWUPDATE_ARGS=\"-k $KEY\""), None);

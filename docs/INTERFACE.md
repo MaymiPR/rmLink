@@ -61,7 +61,9 @@ Each refuses, with exit code 4 and nothing written, in this order:
 The battery: 50% on battery, or 20% while charging (a charger online, or the battery saying Charging or Full); a level
 that cannot be read refuses too.
 
-A run ended while the image arrives (TERM, HUP, INT or a closed link) removes what arrived and exits with 1.
+A run ended by TERM, HUP, INT or a closed link ends as the script's trap does: once the tool it waits on has ended,
+with exit code 1, the crash guard lifted and the part of an image that arrived removed. An image that is still
+arriving is removed at once.
 
 These are the script's own ways, kept as they are:
 
@@ -70,13 +72,16 @@ These are the script's own ways, kept as they are:
 - A boot partition that cannot be read gives the sha256 of nothing, not `none`.
 - `os-switch` sets the slot's error count to 0 before `mmc` runs, and it stays so when `mmc` fails.
 - `os-switch` back to the running slot checks neither that slot nor what was seen of it.
+- A version is compared as awk compares it: a field that is not a number as text, so `none` or `3x` counts as 3.22
+  or later.
+- A size of 0 with the sha256 of nothing is a whole image: the updater gets an empty file and refuses it itself.
+- A run ended while the updater's unit is being started removes the image once `systemd-run` returns, even when
+  the unit started.
 
-Where rmlink is stricter than the script, and the server never sends what tells them apart:
+Where rmlink differs from the script, and the server never sends what tells them apart:
 
-- A version whose first two fields are not numbers is never 3.22 or later; awk compares such words as text, so the
-  script can take `none` or `3x` for a recent version.
-- An image size with a leading 0 and an 8 or 9 in it ends with exit code 2 where the script's arithmetic stops with
-  its own error.
+- An image size with a leading 0 and an 8 or 9 in it ends with exit code 2 and rmlink's line where the script's
+  arithmetic stops with its own error; both refuse it.
 
 A word that is not plain (letters, digits and `._/:+,-`, not starting with `-`, at most 256 bytes; a comma only in
 the second word of `vellum-del` and `link-keys-drop`) ends with `homecloud-link: not a word of the link`, more than

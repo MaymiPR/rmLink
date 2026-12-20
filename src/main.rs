@@ -3,8 +3,8 @@
 //! itself. Every line it prints for the server is in docs/INTERFACE.md.
 
 mod facts;
-mod guard;
 mod os;
+mod stand_in;
 mod state;
 mod sys;
 
@@ -75,6 +75,7 @@ fn main() -> ExitCode {
         let word = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
         let done = os::words(action, word(1), word(2), args.len() - 1)
             .and_then(|()| os::run(action, word(1), word(2)));
+        sys::end_if_ended();
         return match done {
             Ok(code) => ExitCode::from(code),
             Err(os::Refusal(code, line)) => {
