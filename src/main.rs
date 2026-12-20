@@ -4,7 +4,7 @@
 
 mod actions;
 mod facts;
-// the guards slices 5 to 9 call; slice 4 fills them in and uses them first
+// the guards every write goes through; slices 5 to 9 call the parts `restart` does not use yet
 #[allow(dead_code)]
 mod safety;
 mod state;

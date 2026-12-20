@@ -8,7 +8,7 @@
 # The script is the one tests/link.sh.pin names (commit and sha256), checked here before anything runs. It runs as
 # rmfakecloud-rs's own tests run it: with the tablet's paths rewritten into the test folder and the stand-ins there
 # first on PATH. CI runs this with BusyBox first on PATH too, as the tablet's shell and tools are BusyBox.
-# shellcheck disable=SC2329 # fresh, supply and same are called from the files in tests/cases/
+# shellcheck disable=SC2329 # fresh, supply, same and the others are called from the files in tests/cases/
 set -euo pipefail
 cd "$(dirname "$0")/.."
 link=$1
@@ -41,9 +41,77 @@ case " \$* " in
     *) while read -r t; do echo "Started xochitl.service"; done < "$root/journal" ;;
 esac
 STAND
-    chmod +x "$root/bin/date" "$root/bin/journalctl"
+    # systemd as the guards meet it: every call written to $root/calls; the interface failed while $root/sd/failed is
+    # there (made by a stop while $root/sd/crash-on-stop is), restarted $root/sd/nrestarts times; the masks refused
+    # while $root/sd/nomask is there
+    cat > "$root/bin/systemctl" <<STAND
+#!/bin/sh
+echo "systemctl \$*" >> "$root/calls"
+case "\$1" in
+    is-failed) [ -f "$root/sd/failed" ] ;;
+    is-active) [ ! -f "$root/sd/inactive" ] ;;
+    show) cat "$root/sd/nrestarts" 2>/dev/null || echo 0 ;;
+    mask) [ ! -f "$root/sd/nomask" ] ;;
+    stop) [ ! -f "$root/sd/crash-on-stop" ] || : > "$root/sd/failed" ;;
+    reset-failed) rm -f "$root/sd/failed" ;;
+esac
+exit 0
+STAND
+    # the interface's process, while $root/sd/pid names one; its maps are in $root/proc/<pid>/maps
+    cat > "$root/bin/pidof" <<STAND
+#!/bin/sh
+[ -f "$root/sd/pid" ] && cat "$root/sd/pid"
+STAND
+    mkdir -p "$root/sd" "$root/etc/systemd/system"
+    chmod +x "$root/bin/date" "$root/bin/journalctl" "$root/bin/systemctl" "$root/bin/pidof"
     sed -e "1a PATH=\"$root/bin:\$PATH\"" -e "s#date +%s#$root/bin/date +%s#g" -e "s#/home/root/#$root/home/root/#g" -e "s#/sys/#$root/sys/#g" \
-        -e "s#/run/homecloud#$root/run/homecloud#g" -e "s#\"/proc/#\"$root/proc/#g" "$link" > "$root/link.sh"
+        -e "s#/run/homecloud#$root/run/homecloud#g" -e "s#\"/proc/#\"$root/proc/#g" -e "s#/etc/systemd/system#$root/etc/systemd/system#g" \
+        "$link" > "$root/link.sh"
+}
+# xovi, whose start writes to $root/calls and runs the interface with it loaded (pid 4242)
+with_xovi() {
+    mkdir -p "$root/home/root/xovi" "$root/proc/4242"
+    printf '#!/bin/sh\necho xovi start >> "%s/calls"\n' "$root" > "$root/home/root/xovi/start"
+    chmod +x "$root/home/root/xovi/start"
+    echo 4242 > "$root/sd/pid"
+    echo "7f00 r-xp /home/root/xovi/xovi.so" > "$root/proc/4242/maps"
+}
+# what a run left: the calls that change systemd, and the link's files in /run
+left() {
+    grep -E '^(systemctl (mask|unmask|stop|start|reset-failed)|xovi start)' "$root/calls" 2>/dev/null || true
+    for f in starts guard lock; do [ ! -e "$root/run/homecloud-link.$f" ] || echo "$f: $(cat "$root/run/homecloud-link.$f")"; done
+}
+# an action that takes the lock: link.sh takes it itself; rmlink is run by a stand-in for the script that has taken
+# it (the lock names that shell, as link.sh's own does). Each runs on its own copy of the same test folder, and what
+# each left must be the same too.
+same_held() { # name, action words...
+    local name=$1 shell_out agent_out shell_code=0 agent_code=0 shell_left agent_left
+    shift
+    rm -rf "$root.copy"
+    cp -a "$root" "$root.copy"
+    shell_out=$(SSH_ORIGINAL_COMMAND="$*" sh "$root/link.sh" rmfakecloud-link-test 2>&1) || shell_code=$?
+    shell_left=$(left)
+    rm -rf "$root"
+    mv "$root.copy" "$root"
+    # shellcheck disable=SC2016 # the stand-in's own $$ and $@
+    agent_out=$(RMLINK_TEST_ROOT="$root" RMLINK_TEST_NOW="$now" PATH="$root/bin:$PATH" sh -c '
+        echo "$$ $(cat "$RMLINK_TEST_ROOT/proc/sys/kernel/random/boot_id") $(sed "s/.*) //" /proc/$$/stat | cut -d" " -f20)" \
+            > "$RMLINK_TEST_ROOT/run/homecloud-link.lock"
+        "$@"
+        c=$?
+        rm -f "$RMLINK_TEST_ROOT/run/homecloud-link.lock"
+        exit $c' rmlink "$agent" "$@" 2>&1) || agent_code=$?
+    agent_left=$(left)
+    if [ "$shell_out" = "$agent_out" ] && [ "$shell_code" = "$agent_code" ] && [ "$shell_left" = "$agent_left" ]; then
+        echo "same: $name: $agent_out"
+    else
+        echo "DIFFERENT: $name"
+        echo "  link.sh ($shell_code): $shell_out"
+        while read -r l; do echo "    $l"; done <<< "$shell_left"
+        echo "  rmlink  ($agent_code): $agent_out"
+        while read -r l; do echo "    $l"; done <<< "$agent_left"
+        failed=1
+    fi
 }
 supply() { # name, then file=value pairs
     local d="$root/sys/class/power_supply/$1"

@@ -76,3 +76,75 @@ pub fn end_with_parent() {
         }
     }
 }
+
+/// Whether a tool ran and exited 0, its output left out (`>/dev/null 2>&1`), as a shell's `if tool ...` asks.
+pub fn ok(tool: &str, args: &[&str]) -> bool {
+    Command::new(tool)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Runs a tool with its standard output going where this program's goes and its errors left out (`2>/dev/null`),
+/// as the script runs the tools whose output it does not redirect; whether it exited 0.
+pub fn pass(tool: &str, args: &[&str], errors: bool) -> bool {
+    Command::new(tool)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(if errors {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        })
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// The parent's process id: the link's script that runs this program.
+pub fn parent() -> u32 {
+    #[cfg(unix)]
+    {
+        std::os::unix::process::parent_id()
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+
+static CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// HUP, INT, TERM and PIPE (the script's trap list) are noted instead of ending the program, so it stops at its next
+/// safe point with its guards let go in order: [`cut`] says when one came.
+pub fn note_signals() {
+    #[cfg(target_os = "linux")]
+    {
+        extern "C" fn noted(_: libc::c_int) {
+            CUT.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        for s in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM, libc::SIGPIPE] {
+            // SAFETY: the handler only stores to an atomic, which is async-signal-safe; sigaction with a zeroed,
+            // then filled, struct is the documented way to install it
+            unsafe {
+                let mut a: libc::sigaction = std::mem::zeroed();
+                a.sa_sigaction = noted as extern "C" fn(libc::c_int) as usize;
+                a.sa_flags = libc::SA_RESTART;
+                libc::sigemptyset(&mut a.sa_mask);
+                libc::sigaction(s, &a, std::ptr::null_mut());
+            }
+        }
+    }
+}
+
+/// Whether one of the trap's signals came since [`note_signals`].
+pub fn cut() -> bool {
+    CUT.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// One second, as the script's `sleep 1`; the harness's clock does not move, so its waits are not shortened.
+pub fn sleep_1() {
+    std::thread::sleep(std::time::Duration::from_secs(1));
+}
