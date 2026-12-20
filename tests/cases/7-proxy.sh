@@ -47,6 +47,13 @@ installer_is 'exit 0'
 echo 2 >"$root/sd/nrestarts"
 same_t "proxy refused: the interface restarted by itself" - proxy https://example.com
 
+# steady first, before the start counter is reset: an interface failing by itself refuses with 3, no reset-failed
+fresh_w
+with_xovi
+installer_is 'exit 0'
+: >"$root/sd/failed"
+same_t "proxy refused: the interface fails by itself, nothing reset" - proxy https://example.com
+
 # cut off while the installer runs: it runs to its end, then the run ends with 1 and no line
 for sig in TERM HUP; do
     fresh_w
