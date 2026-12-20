@@ -21,7 +21,7 @@
 use super::Action;
 use crate::facts;
 use crate::safety::{self, Held};
-use crate::sys;
+use crate::sys::{self, copy_in, receive, rm_f};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -36,6 +36,13 @@ fn stop(code: u8, line: impl Into<String>) -> Stop {
     Stop {
         code,
         line: line.into(),
+    }
+}
+
+/// A refusal of the safety core or of a shared tool (`sys::receive`): its line and code, as they are.
+impl From<safety::Refused> for Stop {
+    fn from(r: safety::Refused) -> Stop {
+        stop(r.code, r.line.to_string())
     }
 }
 
@@ -209,11 +216,6 @@ fn errtext(e: &std::io::Error) -> String {
     e.to_string()
 }
 
-/// `rm -f path`: gone or not there is the same; nothing is said, as with `rm -f` of a missing file.
-fn rm_f(path: &Path) {
-    let _ = std::fs::remove_file(path);
-}
-
 /// BusyBox's `mv src dest`: into `dest` when it is a folder (followed), else by a rename over it. A move that fails
 /// says so as BusyBox does and gives false.
 fn mv(src: &Path, dest: &Path) -> bool {
@@ -289,90 +291,6 @@ fn sync() {
 /// `[ -e path ] || [ -L path ]`: there, as anything, a dangling link included.
 fn there(path: &Path) -> bool {
     path.exists() || path.symlink_metadata().is_ok()
-}
-
-/// Up to `most` bytes of the input, as `dd bs=65536 count=most/65536 iflag=fullblock` reads them, into `to`, with a
-/// safe point between blocks: `Ok(None)` when a signal of the trap came (the link dropped), what was read so far left
-/// in `to`, as the script's `dd` leaves it before its trap runs.
-fn copy_in(
-    held: &Held,
-    input: &mut dyn Read,
-    to: &Path,
-    most: u64,
-) -> std::io::Result<Option<u64>> {
-    let mut file = std::fs::File::create(to)?;
-    let mut buf = vec![0u8; 65536];
-    let mut n = 0u64;
-    while n < most {
-        if held.go_on().is_err() {
-            file.flush()?;
-            return Ok(None);
-        }
-        let want = (most - n).min(buf.len() as u64) as usize;
-        let got = match input.read(&mut buf[..want]) {
-            Ok(0) => break,
-            Ok(k) => k,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        };
-        file.write_all(&buf[..got])?;
-        n += got as u64;
-    }
-    file.flush()?;
-    if held.go_on().is_err() {
-        return Ok(None);
-    }
-    Ok(Some(n))
-}
-
-fn sha256_of(path: &Path) -> Option<String> {
-    use sha2::{Digest, Sha256};
-    let mut f = std::fs::File::open(path).ok()?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 65536];
-    loop {
-        let n = f.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
-}
-
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut s = path.as_os_str().to_owned();
-    s.push(suffix);
-    PathBuf::from(s)
-}
-
-/// The script's `receive`: the input, at most `most` bytes, into `path.homecloud`, kept only when it is not empty
-/// and its sha256 is `sum`; otherwise it is removed and the old file stays (exit 4).
-fn receive(
-    held: &Held,
-    path: &Path,
-    most: u64,
-    sum: &str,
-    input: &mut dyn Read,
-) -> Result<PathBuf, Stop> {
-    let part = with_suffix(path, ".homecloud");
-    rm_f(&part);
-    if let Ok(None) = copy_in(held, input, &part, most) {
-        // the link dropped: the script's trap ends the run with 1 and leaves the part, which the next receive removes
-        return Err(stop(1, ""));
-    }
-    let whole = std::fs::metadata(&part).is_ok_and(|m| m.len() > 0);
-    if !whole || sha256_of(&part).as_deref() != Some(sum) {
-        rm_f(&part);
-        return Err(stop(
-            4,
-            format!(
-                "homecloud-link: {} did not arrive whole; the old file stays",
-                path.display()
-            ),
-        ));
-    }
-    Ok(part)
 }
 
 /// The trial's `keep_old`, before a file is replaced while a trial is open: the safety core's guard, which alone
