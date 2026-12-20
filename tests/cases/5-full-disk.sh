@@ -6,7 +6,8 @@
 full() { # KiB the stand-in says are free
     printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "/dev/x 100000 99000 %s 99%% /"\n' "$1" >"$root/bin/df"
     chmod +x "$root/bin/df"
-    sed -i "s#df -kP#$root/bin/df -kP#g" "$root/link.sh"
+    # once per test folder: a second rewrite would name $root/bin/$root/bin/df
+    grep -q "$root/bin/df -kP" "$root/link.sh" || sed -i "s#df -kP#$root/bin/df -kP#g" "$root/link.sh"
 }
 fresh_w
 full 16383

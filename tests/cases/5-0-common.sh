@@ -28,6 +28,9 @@ tree() {
                 echo "$p -> $(readlink "$p")"
             elif [ -d "$p" ]; then
                 echo "$p/ $(stat -c '%a %u:%g' "$p")"
+            elif [ "$p" = ./run/homecloud-link.lock ]; then
+                # a killed run's lock: its pid and start time are that run's own, so only its shape and boot are compared
+                echo "$p $(stat -c '%a %u:%g' "$p") $(awk '{ print ($1 ~ /^[0-9]+$/ ? "<pid>" : $1), $2, ($3 ~ /^[0-9]+$/ ? "<start>" : $3), NF }' "$p")"
             elif [ "${p##*/.homecloud/trial/}" = list ]; then
                 # the trial's list names paths: link.sh's (rewritten into the test folder) with the folder in front,
                 # rmlink's as the tablet names them
