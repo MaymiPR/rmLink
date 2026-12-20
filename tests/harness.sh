@@ -35,7 +35,7 @@ before=
 #   file ip) and df (a fixed room).
 # BusyBox's shell runs its own applets before any on PATH, so the script's calls of date, uname, pidof, ip and df are
 # rewritten to name the stand-ins. The tablet's /etc and /usr are rewritten where a path starts (not inside
-# "$vellum/etc", which is the folder's own), and the boot partitions by name.
+# "$vellum/etc", which is the folder's own), and so is /sys (not inside /proc/sys), and the boot partitions by name.
 fresh() {
     [ -z "$root" ] || rm -rf "$root"
     root=$(mktemp -d)
@@ -72,7 +72,7 @@ STAND
         -e "s#\([^A-Za-z0-9_.\$}-]\)/etc/#\1$root/etc/#g" -e "s#\([^A-Za-z0-9_.\$}-]\)/usr/#\1$root/usr/#g" \
         -e "s#/dev/mmcblk0boot#$root/dev/mmcblk0boot#g" -e "s#uname -m#$root/bin/uname -m#g" \
         -e "s#pidof xochitl#$root/bin/pidof xochitl#g" -e "s#ip -4 -o addr#$root/bin/ip -4 -o addr#g" -e "s#df -kP#$root/bin/df -kP#g" \
-        -e "s#/home/root/#$root/home/root/#g" -e "s#/sys/#$root/sys/#g" \
+        -e "s#/home/root/#$root/home/root/#g" -e "s#\([^A-Za-z0-9_.\$}-]\)/sys/#\1$root/sys/#g" \
         -e "s#/run/homecloud#$root/run/homecloud#g" -e "s#\"/proc/#\"$root/proc/#g" "$link" > "$root/link.sh"
 }
 supply() { # name, then file=value pairs
