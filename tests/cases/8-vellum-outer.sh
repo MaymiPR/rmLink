@@ -1,46 +1,9 @@
 # shellcheck shell=bash disable=SC2154 # $root and $now are the harness's
-# Sourced by tests/harness.sh: slice 8, the run of a Vellum action the link starts, up to the unit it hands the
+# Sourced by tests/harness.sh after 8-0-vellum.sh (its helpers): slice 8, the run of a Vellum action the link starts, up to the unit it hands the
 # action to. Each case compares the lines, the exit code, the calls that change systemd, the files left in /run, and
 # the unit's files in the link's folder and in Vellum's. The unit itself is a stand-in here: it writes what it was
 # started with into its log, and the line the unit would end with.
 
-# Vellum's program (it does nothing here), every unit inactive, and a stand-in for systemd-run that writes each of
-# its words on a line of the log (StandardOutput=append:<log>), with the test folder, the script's path and the run
-# HOMECLOUD_PARENT names written plainly, then the line in $root/sd/unit-says, if there is one
-vellum_here() {
-    mkdir -p "$root/home/root/.vellum/bin"
-    printf '#!/bin/sh\nexit 0\n' > "$root/home/root/.vellum/bin/vellum"
-    chmod +x "$root/home/root/.vellum/bin/vellum"
-    : > "$root/sd/inactive"
-    cat > "$root/bin/systemd-run" <<STAND
-#!/bin/sh
-echo "systemd-run \$*" >> "$root/calls"
-log=
-for a in "\$@"; do case \$a in StandardOutput=append:*) log=\${a#StandardOutput=append:} ;; esac; done
-[ -n "\$log" ] || exit 1
-for a in "\$@"; do
-    case \$a in
-        --setenv=HOMECLOUD_PARENT=*)
-            if [ "\${a#--setenv=HOMECLOUD_PARENT=}" = "\$(cat "$root/run/homecloud-link.lock")" ]; then
-                a="--setenv=HOMECLOUD_PARENT=(the run that holds the lock)"
-            else
-                a="--setenv=HOMECLOUD_PARENT=(another run)"
-            fi
-            ;;
-        "$root/link.sh" | "$root/home/root/.homecloud/link.sh") a="(the link's script)" ;;
-    esac
-    echo "unit word: \$a" | sed "s#$root#ROOT#g" >> "\$log"
-done
-[ ! -f "$root/sd/unit-says" ] || cat "$root/sd/unit-says" >> "\$log"
-STAND
-    chmod +x "$root/bin/systemd-run"
-}
-# the unit's files: what the link's folder and Vellum's state folder hold, and the code file
-vellum_files() {
-    for d in "$root/home/root/.homecloud/vellum" "$root/home/root/.vellum/state"; do
-        [ ! -d "$d" ] || (cd "$d" && find . -type f | sort | sed "s#^\.#${d#"$root"}#")
-    done
-}
 # same_held, with the unit's files compared too: `left` adds them for the cases of this file only
 eval "$(declare -f left | sed '1s/^left /left_before_8 /')"
 left() {

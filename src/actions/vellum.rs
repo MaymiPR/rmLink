@@ -11,7 +11,15 @@
 //!   out of Vellum's folder (`vmoved`), Vellum there (or, for an install, not there), the interface steady, no other
 //!   Vellum unit running, room for two starts, the installer received whole, then the whole action handed to a
 //!   transient unit, `homecloud-vellum`, which runs the link's script, and the unit's log passed on;
-//! - **the unit**: the rest, under the guard and the lock the unit takes over, so a dropped link stops none of it.
+//! - **the unit** ([`unit`]): the rest, under the guard and the lock the unit takes over, so a dropped link stops
+//!   none of it. The link's script runs in the unit (`link.sh --vellum-unit`), takes the lock over from the run that
+//!   started it, and runs this program with `HOMECLOUD_UNIT=vellum`; the safety core then follows the unit's rules
+//!   ([`safety::held_by_unit`]): no reset while it runs, each start counted before it is made, one reset at the end.
+//!
+//! Kept as the script has them: the unit's own lines go to its log (its standard output), so `vellum-reenable` reads
+//! the status from the log's last line; `HOME=/home/root` for the installer is the real path, also in the harness,
+//! where the script's rewriting leaves it alone; a run of Vellum that leaves no step file was ended at its limit, and
+//! its code is 1.
 //!
 //! The guards it keeps, with the script's values: each run of Vellum in a unit of its own with `RuntimeMaxSec=600`
 //! and `MemoryMax=256M`, the whole unit with `RuntimeMaxSec=7200`; the installer only with the pinned sha256 and at
@@ -19,7 +27,7 @@
 //! at most 3 starts of the interface in 10 minutes, counted before each one.
 
 use super::Action;
-use crate::safety::{self, Held};
+use crate::safety::{self, Held, Refused};
 use crate::{say, state, sys};
 use std::ffi::OsStr;
 use std::fs;
@@ -72,6 +80,10 @@ const LINK: &str = "/home/root/.homecloud/link.sh";
 const VBOOT_SUM: &str = "ae062f89dad4e3d5e6e44c1314293d966013a0d75a875e689503a5d005a61b53";
 /// The whole unit's time limit in seconds.
 const VTOTAL: u32 = 7200;
+/// Each run of Vellum's time and memory limits.
+const VTIME: u32 = 600;
+const VMEM: &str = "256M";
+const UI: &str = "xochitl.service";
 /// The unit's files, moved once from Vellum's own folder, where dispatchers up to 77 kept them (`vmoved`).
 const MOVED: [&str; 5] = [
     "homecloud-vellum.log",
@@ -97,7 +109,11 @@ fn run(action: &str, words: &[&str]) -> u8 {
     if let Err(code) = check(action, arg, want) {
         return code;
     }
-    outer(action, arg, want)
+    if std::env::var_os("HOMECLOUD_UNIT").is_some_and(|v| v == "vellum") {
+        unit(action, arg, want)
+    } else {
+        outer(action, arg, want)
+    }
 }
 
 /// The words in their exact form, as the script checks them before the lock: first its checks of the actions from
@@ -244,6 +260,592 @@ fn outer(action: &str, arg: &str, want: &str) -> u8 {
         return no("homecloud-link: the Vellum unit ended without saying how", 4);
     }
     0
+}
+
+/// The unit's half: from here on this is the unit, which holds the lock and the guard until it ends, whatever becomes
+/// of the link. Its last line says the code, the interface after it and whether it was taken back.
+fn unit(action: &str, arg: &str, want: &str) -> u8 {
+    let held = match safety::held_by_unit() {
+        Ok(h) => h,
+        Err(r) => return r.report(),
+    };
+    vmoved();
+    if let Err(code) = there(action) {
+        return code;
+    }
+    if let Err(r) = held.guard() {
+        return r.report();
+    }
+    let mut u = Unit {
+        held: &held,
+        seen: when(),
+        crashes: restarts(),
+    };
+    // whether the interface ran with the mods before the action: one that ran without them (a stock interface, or the
+    // first install of xovi's extensions) does not load what Vellum adds until its next start, so then it is judged
+    // alone
+    let modsin = mods_in();
+    match u.finish(action, arg, want, modsin) {
+        Ok(code) => code,
+        Err(r) => r.report(),
+    }
+}
+
+/// What the unit keeps between its steps: the interface's last start time and restart count, for `look`.
+struct Unit<'a> {
+    held: &'a Held,
+    seen: String,
+    crashes: String,
+}
+
+impl Unit<'_> {
+    fn finish(&mut self, action: &str, arg: &str, want: &str, modsin: bool) -> Result<u8, Refused> {
+        let snap = |s: &str| vstate(&format!("homecloud-before.{s}"));
+        let mut ui = "running";
+        let mut back = "none";
+        // an earlier action that did not finish (a power cut, a unit ended at its limit), or whose take back failed,
+        // is taken back first, from what it kept, before anything overwrites that
+        let earlier = sys::read_value(&snap("state"));
+        if matches!(earlier.as_str(), "kept" | "failed")
+            && action != "vellum-uninstall"
+            && action != "vellum-install"
+        {
+            say("homecloud-link: an earlier Vellum action did not finish; it is taken back first");
+            if self.take_back()? {
+                back = "earlier";
+            } else {
+                eprintln!("homecloud-link: the earlier action could not be taken back; nothing else runs");
+                // an interface that runs is left as it is; one that does not is started without the mods
+                ui = if sys::ok("systemctl", &["is-active", "--quiet", UI]) {
+                    "running"
+                } else {
+                    self.plain_ui()?
+                };
+                write_line(&vstate("homecloud-vellum.code"), "4");
+                say(&format!(
+                    "homecloud-link vellum {action} {arg} code=4 ui={ui} back=failed"
+                ));
+                return Ok(0);
+            }
+        }
+        self.held.go_on()?;
+        // what Vellum has now, kept to take the action back, and noted as kept until the action ends; an install has
+        // nothing to keep (Vellum's installer removes what it made when it fails)
+        if action != "vellum-install" {
+            if keep(&snap("world"), &snap("installed")) {
+                write_line(&snap("state"), "kept");
+                sync();
+            } else {
+                eprintln!(
+                    "homecloud-link: what Vellum has could not be kept, so nothing changes"
+                );
+                write_line(&vstate("homecloud-vellum.code"), "4");
+                say(&format!(
+                    "homecloud-link vellum {action} {arg} code=4 ui={ui} back={back}"
+                ));
+                return Ok(0);
+            }
+        }
+        self.held.go_on()?;
+        let mut code: u8;
+        match action {
+            "vellum-add" => {
+                if self.vel(&["update"])? != 0 {
+                    say("homecloud-link: vellum update failed; adding from the index it has");
+                }
+                code = self.vel(&["add", arg])?;
+            }
+            "vellum-del" => {
+                // one or more names, given apart, each checked before the lock
+                let mut words = vec!["del"];
+                words.extend(arg.split(','));
+                code = self.vel(&words)?;
+            }
+            "vellum-upgrade" => {
+                if self.vel(&["update"])? != 0 {
+                    say("homecloud-link: vellum update failed; upgrading from the index it has");
+                }
+                code = if arg == "all" {
+                    self.vel(&["upgrade", "-y"])?
+                } else {
+                    self.vel(&["upgrade", "-y", arg])?
+                };
+            }
+            "vellum-reenable" => {
+                code = self.vel(&["reenable"])?;
+                // only the status says how it went: reenable itself always ends with 0; its last line is in the log
+                self.vel(&["reenable", "status"])?;
+                let log = fs::read(vstate("homecloud-vellum.log")).unwrap_or_default();
+                let last = last_line(&log);
+                let lower: String = last
+                    .iter()
+                    .filter(|c| c.is_ascii_lowercase())
+                    .map(|&c| c as char)
+                    .collect();
+                say(&format!("homecloud-link reenable {lower}"));
+            }
+            "vellum-uninstall" => {
+                code = if arg == "all" {
+                    self.vel(&["self", "uninstall", "--all", "-y"])?
+                } else {
+                    self.vel(&["self", "uninstall", "-y"])?
+                };
+            }
+            _ => {
+                code = self.boot()?;
+            }
+        }
+        // the interface runs again: a hook that stopped it does not leave it down; starting counts as running
+        let now = sys::run("systemctl", &["is-active", UI].map(OsStr::new));
+        let now = now.trim_end_matches('\n');
+        if !matches!(now, "active" | "activating" | "reloading") {
+            if self.ui_on(false) {
+                ui = "started";
+                if !sys::ok("systemctl", &["is-active", "--quiet", UI]) {
+                    ui = "down";
+                }
+            } else {
+                ui = "held";
+            }
+        }
+        self.held.go_on()?;
+        // add, upgrade and del are taken back when Vellum failed, installed another version than planned, or left an
+        // interface that does not settle
+        match action {
+            "vellum-add" | "vellum-del" | "vellum-upgrade" => {
+                let mut undo = false;
+                if code != 0 {
+                    eprintln!("homecloud-link: vellum ended with {code}; {action} {arg} is taken back");
+                    undo = true;
+                } else if !want.is_empty() {
+                    let got = version_of(arg);
+                    if got != want {
+                        let got = if got.is_empty() { "nothing" } else { &got };
+                        eprintln!("homecloud-link: Vellum installed {arg} {got}, not {want}");
+                        code = 7;
+                        undo = true;
+                    }
+                }
+                // an interface that was not started again and ran without the mods is judged alone: what Vellum
+                // added loads at its next start
+                let judge = !modsin && ui == "running";
+                if !undo && (ui == "held" || !self.held.settle(judge)) {
+                    eprintln!("homecloud-link: the interface did not settle after {action} {arg}; it is taken back");
+                    code = 7;
+                    undo = true;
+                }
+                if undo {
+                    if self.take_back()? {
+                        back = "taken";
+                    } else {
+                        back = "failed";
+                        if code == 0 {
+                            code = 7;
+                        }
+                    }
+                    ui = self.plain_ui()?;
+                } else {
+                    write_line(&snap("state"), "ended");
+                }
+            }
+            "vellum-reenable" => write_line(&snap("state"), "ended"),
+            "vellum-install" => {
+                // a take back kept from a Vellum that is gone would put the next action's world onto the new one
+                if code == 0 {
+                    for s in ["state", "world", "installed"] {
+                        let _ = fs::remove_file(snap(s));
+                    }
+                }
+            }
+            _ => {
+                // what was kept stays until Vellum is gone
+                if code == 0 {
+                    for s in ["state", "world", "installed"] {
+                        let _ = fs::remove_file(snap(s));
+                    }
+                } else {
+                    write_line(&snap("state"), "ended");
+                }
+            }
+        }
+        // the one reset of the interface's start counter, once the action is over and the interface runs and has
+        // settled, still under the guard: a later crash of the interface then finds the counter as the link leaves it
+        if matches!(ui, "running" | "started" | "restored") {
+            self.held.unit_reset();
+        }
+        sync();
+        write_line(&vstate("homecloud-vellum.code"), &code.to_string());
+        say(&format!(
+            "homecloud-link vellum {action} {arg} code={code} ui={ui} back={back}"
+        ));
+        Ok(0)
+    }
+
+    /// Each start of the interface (`ui_on`): none that would be the 4th in 10 minutes, as the unit counts them.
+    fn ui_on(&self, plain: bool) -> bool {
+        if self.held.unit_start(plain) {
+            return true;
+        }
+        eprintln!(
+            "homecloud-link: the interface was started {} times in the last 10 minutes; it is not started again now, so a crash restart stays possible: start it from the tablet's page in 10 minutes",
+            self.held.recent()
+        );
+        false
+    }
+
+    /// The interface without the mods after a take back, judged alone (`plain_ui`): restored, down, or held when
+    /// there is no room to start it.
+    fn plain_ui(&self) -> Result<&'static str, Refused> {
+        let stopped = self.held.stop_ui()?;
+        if stopped.unit_start(true) {
+            Ok(if self.held.settle(true) {
+                "restored"
+            } else {
+                "down"
+            })
+        } else {
+            eprintln!(
+                "homecloud-link: the interface was started {} times in the last 10 minutes; it is not started again now, so a crash restart stays possible: start it from the tablet's page in 10 minutes",
+                self.held.recent()
+            );
+            Ok("held")
+        }
+    }
+
+    /// The starts systemd or a recipe's hook made while Vellum ran (`look`): its restarts, or another start time,
+    /// each noted.
+    fn look(&mut self) {
+        let now = when();
+        let c = restarts();
+        match (c.parse::<i64>(), self.crashes.parse::<i64>()) {
+            (Ok(c), Ok(mut seen)) if c > seen => {
+                while seen < c {
+                    self.held.noted();
+                    seen += 1;
+                }
+            }
+            _ if now != self.seen => self.held.noted(),
+            _ => {}
+        }
+        self.seen = now;
+        self.crashes = c;
+    }
+
+    /// Vellum in a unit of its own, with its limits, its own folder first on its `PATH` and no input (`vel`): its
+    /// exit code, or 1 when it was ended at its limit.
+    fn vel(&mut self, words: &[&str]) -> Result<u8, Refused> {
+        let v = sys::at(VELLUM).join("bin/vellum");
+        let path = format!(
+            "--setenv=PATH={}/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            sys::at(VELLUM).display()
+        );
+        let mut args: Vec<std::ffi::OsString> = vec![path.into()];
+        args.push("/bin/sh".into());
+        args.push("-c".into());
+        args.push(step_script().into());
+        args.push(v.into_os_string());
+        args.extend(words.iter().map(|w| (*w).into()));
+        self.run_step(args)?;
+        let c = step_code();
+        if c.is_none() {
+            say(&format!(
+                "homecloud-link: vellum {} was ended at its time or memory limit",
+                words[0]
+            ));
+        }
+        Ok(c.unwrap_or(1))
+    }
+
+    /// Vellum's installer in a unit of its own, with the same limits and no input (`boot`); it writes Vellum's folder
+    /// and two lines of /home/root/.bashrc, and starts nothing.
+    fn boot(&mut self) -> Result<u8, Refused> {
+        let boot = vstate("vellum-bootstrap.sh");
+        let script = format!(
+            "bash \"$0\"; echo $? >\"{}\"",
+            vstate("homecloud-vellum.step").display()
+        );
+        let args: Vec<std::ffi::OsString> = vec![
+            "--setenv=PATH=/usr/sbin:/usr/bin:/sbin:/bin".into(),
+            // the real path, as the script's own rewriting in the harness leaves it
+            "--setenv=HOME=/home/root".into(),
+            "/bin/sh".into(),
+            "-c".into(),
+            script.into(),
+            boot.clone().into_os_string(),
+        ];
+        self.run_step_then(args, &[&boot])?;
+        let c = step_code();
+        if c.is_none() {
+            say("homecloud-link: Vellum's installer was ended at its time or memory limit");
+        }
+        Ok(c.unwrap_or(1))
+    }
+
+    fn run_step(&mut self, tail: Vec<std::ffi::OsString>) -> Result<(), Refused> {
+        self.run_step_then(tail, &[])
+    }
+
+    /// One run in the `homecloud-vellum-run` unit: the step file removed, the running note made, the unit run and
+    /// waited for, then the note (and `also`) removed and the starts it made noted.
+    fn run_step_then(
+        &mut self,
+        tail: Vec<std::ffi::OsString>,
+        also: &[&Path],
+    ) -> Result<(), Refused> {
+        let step = vstate("homecloud-vellum.step");
+        let running = with_suffix(&step, ".running");
+        let log = vstate("homecloud-vellum.log");
+        let _ = fs::remove_file(&step);
+        if let Err(e) = fs::File::create(&running) {
+            eprintln!("sh: can't create {}: {}", running.display(), busybox_why(&e));
+        }
+        let out = format!("StandardOutput=append:{}", log.display());
+        let err = format!("StandardError=append:{}", log.display());
+        let time = format!("RuntimeMaxSec={VTIME}");
+        let mem = format!("MemoryMax={VMEM}");
+        let _ = Command::new("systemd-run")
+            .args([
+                format!("--unit={VUNIT}-run").as_str(),
+                "--collect",
+                "--wait",
+                "--quiet",
+                "-p",
+                "StandardInput=null",
+                "-p",
+                &out,
+                "-p",
+                &err,
+                "-p",
+                &time,
+                "-p",
+                &mem,
+            ])
+            .args(tail)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        // the script's trap runs once the waited-for run is back: nothing more of this step
+        self.held.go_on()?;
+        let _ = fs::remove_file(&running);
+        for p in also {
+            let _ = fs::remove_file(p);
+        }
+        self.look();
+        Ok(())
+    }
+
+    /// What Vellum had, back (`take_back`): the world as it was and every package at the version it had, then checked
+    /// against what was kept; false when any of that fails.
+    fn take_back(&mut self) -> Result<bool, Refused> {
+        let snap = |s: &str| vstate(&format!("homecloud-before.{s}"));
+        let world = sys::at(VELLUM).join("etc/apk/world");
+        let mut ok = cp(&snap("world"), &world);
+        ok &= self.vel(&["fix"])? == 0;
+        let kept = fs::read(snap("installed")).unwrap_or_default();
+        let kept = String::from_utf8_lossy(&kept).into_owned();
+        let now = installed().unwrap_or_default();
+        let mut pins: Vec<String> = Vec::new();
+        for line in kept.lines() {
+            // `read -r name was`: the first word, and the rest without the blanks before it
+            let line = line.trim_start_matches([' ', '\t']);
+            let (name, was) = match line.split_once([' ', '\t']) {
+                Some((n, w)) => (n, w.trim_start_matches([' ', '\t']).trim_end_matches([' ', '\t'])),
+                None => (line.trim_end_matches([' ', '\t']), ""),
+            };
+            let has = now
+                .lines()
+                .find_map(|l| {
+                    let mut w = l.split_whitespace();
+                    (w.next() == Some(name)).then(|| w.next().unwrap_or("").to_string())
+                })
+                .unwrap_or_default();
+            if has != was {
+                pins.push(format!("{name}={was}"));
+            }
+        }
+        if !pins.is_empty() {
+            let mut words = vec!["add"];
+            words.extend(pins.iter().map(String::as_str));
+            ok &= self.vel(&words)? == 0;
+        }
+        ok &= cp(&snap("world"), &world);
+        let mut a: Vec<String> = installed()
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect();
+        let mut b: Vec<String> = kept.lines().map(String::from).collect();
+        a.sort();
+        b.sort();
+        ok &= a == b;
+        ok &= sys::read_value(&world) == sys::read_value(&snap("world"));
+        write_line(&snap("state"), if ok { "restored" } else { "failed" });
+        sync();
+        Ok(ok)
+    }
+}
+
+/// The `sh -c` script each run of Vellum gets: Vellum with its words, then its code into the step file.
+fn step_script() -> String {
+    format!(
+        "\"$0\" \"$@\"; echo $? >\"{}\"",
+        vstate("homecloud-vellum.step").display()
+    )
+}
+
+/// The code a run left in the step file (`tr -dc 0-9`), none when it left none.
+fn step_code() -> Option<u8> {
+    let text = fs::read(vstate("homecloud-vellum.step")).ok()?;
+    let digits: String = text
+        .iter()
+        .filter(|c| c.is_ascii_digit())
+        .map(|&c| c as char)
+        .collect();
+    if digits.is_empty() {
+        return None;
+    }
+    // `return n` in the script keeps the low 8 bits
+    Some(
+        digits
+            .trim_start_matches('0')
+            .parse::<u64>()
+            .map_or(0, |n| (n % 256) as u8),
+    )
+}
+
+/// What Vellum has installed, `name version` a line, from its apk database (`installed`); none when the database
+/// cannot be read, where the script's awk fails.
+fn installed() -> Option<String> {
+    let db = fs::read(sys::at(VELLUM).join("lib/apk/db/installed")).ok()?;
+    let db = String::from_utf8_lossy(&db);
+    let mut out = String::new();
+    let mut p = "";
+    for l in db.lines() {
+        if let Some(rest) = l.strip_prefix("P:") {
+            p = rest;
+        }
+        if let Some(rest) = l.strip_prefix("V:") {
+            out.push_str(&format!("{p} {rest}\n"));
+        }
+    }
+    Some(out)
+}
+
+/// The version Vellum has installed of `name`, empty when none.
+fn version_of(name: &str) -> String {
+    installed()
+        .unwrap_or_default()
+        .lines()
+        .find_map(|l| {
+            let mut w = l.split_whitespace();
+            (w.next() == Some(name)).then(|| w.next().unwrap_or("").to_string())
+        })
+        .unwrap_or_default()
+}
+
+/// What Vellum has now, kept beside the unit's files: the world and the installed list, each written to `.new` and
+/// renamed over the old one; false when any step fails.
+fn keep(world: &Path, list: &Path) -> bool {
+    let w_new = with_suffix(world, ".new");
+    let l_new = with_suffix(list, ".new");
+    if fs::copy(sys::at(VELLUM).join("etc/apk/world"), &w_new).is_err() {
+        return false;
+    }
+    // `installed >file`: the file is made even when the database cannot be read, and the keeping fails
+    let now = installed();
+    if fs::write(&l_new, now.as_deref().unwrap_or("")).is_err() || now.is_none() {
+        return false;
+    }
+    fs::rename(&w_new, world).is_ok() && fs::rename(&l_new, list).is_ok()
+}
+
+/// The interface's last start, as systemd says it.
+fn when() -> String {
+    sys::run(
+        "systemctl",
+        &[
+            "show",
+            "-p",
+            "ActiveEnterTimestampMonotonic",
+            "--value",
+            UI,
+        ]
+        .map(OsStr::new),
+    )
+    .trim_end_matches('\n')
+    .to_string()
+}
+
+/// The interface's restarts since its last start, 0 when systemd says nothing.
+fn restarts() -> String {
+    let n = sys::run(
+        "systemctl",
+        &["show", "-p", "NRestarts", "--value", UI].map(OsStr::new),
+    );
+    let n = n.trim_end_matches('\n');
+    if n.is_empty() {
+        "0".into()
+    } else {
+        n.into()
+    }
+}
+
+/// Whether the running interface has xovi loaded (`pidof xochitl` and its maps).
+fn mods_in() -> bool {
+    let out = Command::new("pidof")
+        .arg("xochitl")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let Ok(out) = out else { return false };
+    if !out.status.success() {
+        return false;
+    }
+    let pid = String::from_utf8_lossy(&out.stdout);
+    let pid = pid.trim_end_matches('\n');
+    let maps = fs::read(sys::at(&format!("/proc/{pid}/maps"))).unwrap_or_default();
+    maps.windows(4).any(|w| w == b"xovi")
+}
+
+/// The last line of a file's text, as `tail -n 1` gives it, without its line break.
+fn last_line(text: &[u8]) -> &[u8] {
+    let t = text.strip_suffix(b"\n").unwrap_or(text);
+    match t.iter().rposition(|&b| b == b'\n') {
+        Some(i) => &t[i + 1..],
+        None => t,
+    }
+}
+
+/// `echo line >file`, with the shell's message when it cannot be written.
+fn write_line(path: &Path, line: &str) {
+    if let Err(e) = fs::write(path, format!("{line}\n")) {
+        eprintln!("sh: can't create {}: {}", path.display(), busybox_why(&e));
+    }
+}
+
+/// `cp from to`, with BusyBox's message; whether it worked.
+fn cp(from: &Path, to: &Path) -> bool {
+    if let Err(e) = fs::metadata(from) {
+        eprintln!("cp: can't stat '{}': {}", from.display(), busybox_why(&e));
+        return false;
+    }
+    match fs::copy(from, to) {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!("cp: can't create '{}': {}", to.display(), busybox_why(&e));
+            false
+        }
+    }
+}
+
+/// `sync`.
+fn sync() {
+    let _ = Command::new("sync")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// Vellum there for an action on it, or, for an install, not there and bash there to run its installer.
