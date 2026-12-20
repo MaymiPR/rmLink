@@ -57,6 +57,9 @@ cut() {
         failed=1
     fi
 }
+# traced, with the time, to show where a cut-off case waits (temporary, while CI hangs here)
+PS4='+ $(date +%T) '
+set -x
 fresh_w
 echo old >"$H/notes/hello.txt"
 input put-half '%s\n%01000d' "@H@/notes/hello.txt" 0
@@ -71,3 +74,4 @@ echo old >"$H/xovi/exthome/qt-resource-rebuilder/homecloud-3.29.qmd"
 input half '%01000d' 0
 cut "patch killed mid-write: the old one stays" KILL half patch homecloud-3.29.qmd "$(sum hello)"
 cut "patch, the link dropped mid-write (TERM): the old one stays" TERM half patch homecloud-3.29.qmd "$(sum hello)"
+set +x
