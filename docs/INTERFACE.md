@@ -35,6 +35,12 @@ server gone) ends it with exit code 1, and it writes nothing more.
 | `files-get` | none; the path on the first line of the input, `confirmed` on the second | no line: the file's bytes, sent by the tablet's `cat`. Exit 2 with `homecloud-link: no path`, `homecloud-link: not a path the link takes` (not absolute, a `.` or `..` part, `//`, not printable ASCII, over 1024 bytes) or `homecloud-link: kept back: it holds a key, a password or the link's own files`; 4 with `homecloud-link: not a file`; 7 with `homecloud-link: it holds a cloud token: confirm to download it`. A failed read is cat's message and code |
 | `version` | none | the version, for example `0.1.0` |
 | `restart` | none | `homecloud-link restarted yes\|no\|none[ crashed]`: whether the interface, started again (through xovi's start where xovi is there), loaded xovi, and " crashed" when it crashed on its way out. Needs the lock its script took (5 otherwise); 3 when the interface fails by itself; 1 when the crash reboot cannot be held off. A signal once it is started again: the line, then 1 |
+| `conf-set` | section, key; the value as the input's first line | `homecloud-link conf-set backup=<copy> mods=<yes\|no\|none>[ crashed]`: one setting of xochitl.conf changed while the interface is stopped, a copy kept first; put back when the interface does not run steadily with it for 15 s (exit 4) |
+| `conf-restore` | a copy's name | `homecloud-link conf-restore backup=<copy> mods=<yes\|no\|none>[ crashed]`: a copy put back with the current secrets kept, as `conf-set` |
+| `sleep-screen` | `reset`, or the PNG's sha256 with the picture as the input (at most 8 MiB) | `homecloud-link sleep-screen <picture path>\|reset <yes\|no\|none>[ crashed]` |
+| `unpair` | none | `homecloud-link unpaired <yes\|no\|none>[ crashed]`, or `homecloud-link unpaired already` with nothing restarted |
+| `stock` | none | `homecloud-link stock running\|down`: the interface without the mods |
+| `hashtab-rebuild`, `xovi-debug` | none | the tool's last 50 or 200 lines, then `homecloud-link <action> code=<its exit code> <yes\|no\|none>[ crashed]`; exit 6 when the tablet has no such tool |
 | `files-put` | `<size> [replace]` | `homecloud-link files-put <size>`. The input is the path on its first line, then the file's bytes. The file is written beside its place as `.homecloud-upload.<pid>` and moved over it only when exactly `<size>` bytes arrived; a name already taken needs `replace` (else exit 7) |
 | `files-mkdir` | none | `homecloud-link files-mkdir`; the path on the input's first line |
 | `files-rename` | none | `homecloud-link files-rename`; the path, then the new path, one a line |
@@ -115,3 +121,24 @@ Kept as the link's script does them:
   moves the file into it.
 - `client-remove` says `removed` whether or not there was anything to remove.
 - Where a tool of the tablet fails (`mv`, `mkdir`, `rm`), its own BusyBox message comes first, as from the script.
+
+## Quirks kept
+
+The actions that stop the interface do what `tablet/link.sh` does, its oddities too, so that the shell and this
+program leave a tablet in the same state:
+
+- `conf-set` and `conf-restore` write xochitl.conf as a new file, so it gets the mode a new file gets, not its old
+  one; `sleep-screen` does the same. `unpair` keeps the old mode.
+- The copy of xochitl.conf is kept before the crash guard is set, so a guard that cannot hold leaves a new copy.
+  `conf-set` and `conf-restore` make the backup folder mode 700 (a folder that could not be written becomes
+  writable); `sleep-screen` and `unpair` do not.
+- `sleep-screen` is not judged by a settle: a picture the interface does not run with stays. A guard that cannot
+  hold leaves the received picture as `sleep-screen.png.homecloud`.
+- `unpair` cannot unpair a xochitl.conf that holds the two tokens only: nothing is left to write, and it says the
+  file could not be written.
+- None of them refuses on a low battery, and none checks the room for another start: they reset the start counter
+  before each start of their own, as `link.sh` does.
+- `conf-set` reads its value with one read of at most 512 bytes and keeps the first line.
+- A tool's own error (`mkdir`, `chmod`, `cp`) reaches the server in BusyBox's words, as from the shell.
+- A dropped link while a tool runs (`hashtab-rebuild`, `xovi-debug`) waits for the tool, then starts the interface;
+  the tool's log stays in `/home/root/.homecloud/`.
