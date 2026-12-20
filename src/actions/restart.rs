@@ -9,11 +9,12 @@ use crate::safety;
 
 pub const ACTIONS: &[Action] = &[Action {
     name: "restart",
+    words: (0, 0),
     run: restart,
 }];
 
 /// `restart`: the interface restarts, through xovi's start when xovi is there, so the mods load. Its words after the
-/// name are not read, as the script's arm reads none.
+/// name: none.
 fn restart(_: &[&str]) -> u8 {
     let held = match safety::held() {
         Ok(h) => h,

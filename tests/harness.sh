@@ -25,7 +25,7 @@ root=
 
 # a fresh test folder: the stand-ins for date (the clock) and journalctl (the starts it lists, from the file
 # journal: one time in seconds a line), and the script with its paths rewritten into it. BusyBox's shell runs its own
-# date before any on PATH, so the script's `date +%s` is rewritten to name the stand-in.
+# date and pidof before any on PATH, so the script's `date +%s` and `pidof xochitl` are rewritten to name the stand-ins.
 fresh() {
     [ -z "$root" ] || rm -rf "$root"
     root=$(mktemp -d)
@@ -63,7 +63,7 @@ STAND
 STAND
     mkdir -p "$root/sd" "$root/etc/systemd/system"
     chmod +x "$root/bin/date" "$root/bin/journalctl" "$root/bin/systemctl" "$root/bin/pidof"
-    sed -e "1a PATH=\"$root/bin:\$PATH\"" -e "s#date +%s#$root/bin/date +%s#g" -e "s#/home/root/#$root/home/root/#g" -e "s#/sys/#$root/sys/#g" \
+    sed -e "1a PATH=\"$root/bin:\$PATH\"" -e "s#date +%s#$root/bin/date +%s#g" -e "s#pidof xochitl#$root/bin/pidof xochitl#g" -e "s#/home/root/#$root/home/root/#g" -e "s#/sys/#$root/sys/#g" \
         -e "s#/run/homecloud#$root/run/homecloud#g" -e "s#\"/proc/#\"$root/proc/#g" -e "s#/etc/systemd/system#$root/etc/systemd/system#g" \
         "$link" > "$root/link.sh"
 }

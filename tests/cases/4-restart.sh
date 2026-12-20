@@ -39,5 +39,11 @@ printf '[Unit]\nRequires=rm-emergency.service\n' > "$root/etc/systemd/system/eme
 same_held "restart: a unit's own file whose requirement is masked" restart
 
 fresh
-echo "$$ $(cat "$root/proc/sys/kernel/random/boot_id") $(sed 's/.*) //' /proc/$$/stat | cut -d' ' -f20)" > "$root/run/homecloud-link.lock"
+sleep 60 &
+holder=$!
+echo "$holder $(cat "$root/proc/sys/kernel/random/boot_id") $(sed 's/.*) //' "/proc/$holder/stat" | cut -d' ' -f20)" > "$root/run/homecloud-link.lock"
 same "restart refused: another action holds the lock" restart
+kill "$holder"
+
+fresh
+same "restart refused: a word too many" restart now
