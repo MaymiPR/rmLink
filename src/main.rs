@@ -73,6 +73,21 @@ pub fn say(line: &str) {
     }
 }
 
+/// Bytes to the output as they are (a file, an archive, a file name that is not UTF-8), with the rule of [`say`]: a
+/// closed output ends the program at once with exit code 1, or, while a guard is up, is noted as a cut.
+#[allow(dead_code)]
+pub fn say_bytes(bytes: &[u8]) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    if out.write_all(bytes).and_then(|()| out.flush()).is_err() {
+        if safety::guarding() {
+            sys::set_cut();
+            return;
+        }
+        std::process::exit(1);
+    }
+}
+
 fn main() -> ExitCode {
     sys::end_with_parent();
     let args: Vec<String> = std::env::args().skip(1).collect();

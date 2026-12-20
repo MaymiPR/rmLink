@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format follows
   stopped marker, all in the script's own formats.
 - The actions that stop the interface: `conf-set`, `conf-restore`, `sleep-screen`, `unpair`, `stock`,
   `hashtab-rebuild` and `xovi-debug`, through the safety core, with harness cases for each and for runs cut off.
+- The helpers the slices share to run the tablet's tools and give their output byte for byte (`sys::output`,
+  `output_within`, `call`, `tool`, `which`), the script's `receive` (with `copy_in`, `sha256_of`, `rm_f` and
+  `with_suffix`), `say_bytes`, and the harness's stand-ins for systemctl, pidof, uname and ip, with errors compared
+  apart from the shell's own diagnostics.
 - One file per slice for the actions, the safety core every write goes through, and one file per harness case.
 - The repository, to the maintainer's standard: the program `rmlink` with `version`, the checks, CI, Lint and the
   release workflow.
@@ -31,3 +35,7 @@ All notable changes to this project are documented here. The format follows
   byte but for the time of the settings' fresh copy.
 - The equivalence harness: CI runs rmfakecloud-rs's `tablet/link.sh`, at the commit and sha256 `tests/link.sh.pin`
   names, and rmlink side by side under BusyBox and compares each line and exit code.
+- The link's read-only actions: `token`, `installed`, `templates`, `program`, `tripletap-version`, `system`,
+  `pieces`, `configs`, `clients`, `guard`, `steady`, `vellum-state`, `vellum-log`, `os-state`, `files-list`,
+  `replaced-list`, `conf-read`, `tailscale-setup state`, `tailnet-ssh state` and `keepawake status`, each proven by
+  the harness to print what `tablet/link.sh` prints, with its exit code.
