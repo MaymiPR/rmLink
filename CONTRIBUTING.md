@@ -38,4 +38,7 @@ the binaries and publishes them with `SHA256SUMS`. Only the maintainer pushes ta
   compilers are missing, because the maintainer's computer builds the tablet binaries through CI only.
 - The local check reports the dependency check as `deny=ci` when `cargo-deny` is not installed, because the
   maintainer's computer gets no tools installed for the checks; CI builds it at a fixed version and runs it.
+- CI has one more job, "The same as link.sh", which fetches `tablet/link.sh` from rmfakecloud-rs at the commit
+  `tests/link.sh.pin` names and compares it with rmlink action by action, because rmlink must print exactly what
+  that script prints.
 - CI also runs once a week, because an advisory can be published against a dependency without any change here.

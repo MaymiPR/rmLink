@@ -10,3 +10,7 @@ All notable changes to this project are documented here. The format follows
 
 - The repository, to the maintainer's standard: the program `rmlink` with `version`, the checks, CI, Lint and the
   release workflow.
+- `self-test`, which prints the version and the sha256 of the program's own file, and `facts`, the battery, clock,
+  free room and interface starts line of the link's script.
+- The equivalence harness: CI runs rmfakecloud-rs's `tablet/link.sh`, at the commit and sha256 `tests/link.sh.pin`
+  names, and rmlink side by side under BusyBox and compares each line and exit code.

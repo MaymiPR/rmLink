@@ -16,7 +16,11 @@ scripts/build.sh   the static aarch64 and armv7 binaries into dist/, with SHA256
 
 ## Where things are
 
-- `src/main.rs`: the actions and their words.
+- `src/main.rs`: the actions and their words; `src/facts.rs`: `facts`; `src/state.rs`: the files on disk the
+  script shares; `src/sys.rs`: the tablet's paths, tools and clock (moved into a test folder by the `harness`
+  feature only).
+- `tests/harness.sh`: runs the pinned `link.sh` and rmlink on the same test folder and compares them;
+  `tests/link.sh.pin`: the rmfakecloud-rs commit and the sha256 of its `tablet/link.sh`.
 - `docs/INTERFACE.md`: every action, its words, its last line and exit code; the contract with the server.
 
 ## Rules
@@ -26,7 +30,8 @@ scripts/build.sh   the static aarch64 and armv7 binaries into dist/, with SHA256
 - Nothing is installed on the maintainer's computer to build for the tablet: CI builds the binaries.
 - Every action prints exactly the line and exit code `tablet/link.sh` in rmfakecloud-rs prints for it; an action
   moves here only with a harness test that proves it against the shell, and the shell arm is deleted in the server
-  pull request that pins the release.
+  pull request that pins the release. The pin moves to rmfakecloud-rs's `main` of the day in each slice's pull
+  request; it is never a copy of the script.
 - The shell script keeps, for good: the key and word checks, `status`, `proof`, `unlink`, the key actions,
   `dispatcher-put`, the agent's install and roll back, Restore with its journal, the trial, and the clean-up of a
   cut-off run. They are never ported here.

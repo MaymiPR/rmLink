@@ -114,6 +114,54 @@ jobs:
       - name: Unit tests
         run: cargo test --locked
 
+  harness:
+    name: The same as link.sh
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The pinned commit of rmfakecloud-rs
+        id: pin
+        run: echo "commit=$(cut -d' ' -f1 tests/link.sh.pin)" >> "$GITHUB_OUTPUT"
+
+      # only tablet/link.sh, at the pinned commit; the harness checks its sha256 against the pin before it runs
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          repository: MaymiPR/rmfakecloud-rs
+          ref: ${{ steps.pin.outputs.commit }}
+          path: upstream
+          sparse-checkout: tablet/link.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Rust stable, and BusyBox (the tablet's shell and tools)
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends busybox-static
+          mkdir -p "$RUNNER_TEMP/busybox"
+          busybox --install -s "$RUNNER_TEMP/busybox"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-harness-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-harness-
+
+      - name: rmlink with the harness feature
+        run: cargo build --locked --features harness
+
+      - name: link.sh and rmlink, action by action
+        run: PATH="$RUNNER_TEMP/busybox:$PATH" tests/harness.sh upstream/tablet/link.sh target/debug/rmlink
+
   build:
     name: Static binaries
     needs: changes
