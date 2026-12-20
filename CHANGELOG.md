@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `restart`, on the safety core: the lock its script holds, the interface's start counter, the crash guard's masks, the
+  stopped marker, all in the script's own formats.
 - One file per slice for the actions, the safety core every write goes through, and one file per harness case.
 - The repository, to the maintainer's standard: the program `rmlink` with `version`, the checks, CI, Lint and the
   release workflow.
