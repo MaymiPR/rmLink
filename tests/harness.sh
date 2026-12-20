@@ -65,7 +65,8 @@ STAND
     chmod +x "$root/bin/date" "$root/bin/journalctl" "$root/bin/systemctl" "$root/bin/pidof"
     sed -e "1a PATH=\"$root/bin:\$PATH\"" -e "s#date +%s#$root/bin/date +%s#g" -e "s#pidof xochitl#$root/bin/pidof xochitl#g" -e "s#/home/root/#$root/home/root/#g" -e "s#/sys/#$root/sys/#g" \
         -e "s#/run/homecloud#$root/run/homecloud#g" -e "s#\"/proc/#\"$root/proc/#g" -e "s#/etc/systemd/system#$root/etc/systemd/system#g" \
-        "$link" > "$root/link.sh"
+        -e "s#\"$root/proc$root/sys/#\"$root/proc/sys/#g" "$link" > "$root/link.sh"
+    # (the last rule undoes /sys/'s rewrite inside "/proc/sys/: the script reads its boot id from the test folder)
 }
 # xovi, whose start writes to $root/calls and runs the interface with it loaded (pid 4242)
 with_xovi() {
