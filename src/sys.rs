@@ -6,6 +6,10 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+// a release build is never a harness build: the profile the tablets get cannot be built with the feature
+#[cfg(all(feature = "harness", not(debug_assertions)))]
+compile_error!("the harness feature is for the test build only, never a release build");
+
 /// Whether this is a harness build, which `self-test` says so that one is never installed.
 pub const HARNESS: bool = cfg!(feature = "harness");
 
