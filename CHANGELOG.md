@@ -40,3 +40,6 @@ All notable changes to this project are documented here. The format follows
   `pieces`, `configs`, `clients`, `guard`, `steady`, `vellum-state`, `vellum-log`, `os-state`, `files-list`,
   `replaced-list`, `conf-read`, `tailscale-setup state`, `tailnet-ssh state` and `keepawake status`, each proven by
   the harness to print what `tablet/link.sh` prints, with its exit code.
+- The first tool installs: `proxy`, `rs-proxy`, `tripletap-file`, `tripletap`, `keepawake-file`,
+  `keepawake-setup` and `converter-remove`, on the safety core, with the link script's lines, exit codes and files,
+  proven by harness cases that include runs cut off mid-write and while a tool's own installer runs.
