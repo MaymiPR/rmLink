@@ -250,7 +250,8 @@ impl Held {
         Ok(())
     }
 
-    /// Whether the running interface loaded xovi (`loaded`): waits up to 20 s for it.
+    /// Whether the running interface loaded xovi (`loaded`): waits up to 20 s for it, a signal of the trap or not, as
+    /// the script's `$(loaded)` does.
     pub fn loaded(&self) -> Loaded {
         if !xovi() {
             return Loaded::None;
@@ -263,9 +264,6 @@ impl Held {
                 if maps.windows(4).any(|w| w == b"xovi") {
                     return Loaded::Yes;
                 }
-            }
-            if sys::cut() {
-                break;
             }
             sys::sleep_1();
         }
