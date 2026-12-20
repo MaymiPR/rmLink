@@ -94,7 +94,8 @@ fn first_fields(text: &[u8]) -> Vec<u8> {
 /// `backup`: the documents and the settings as one tar on the standard output and nothing else. The interface
 /// keeps running; what it wrote is flushed first. The settings go as a copy without their Wi-Fi networks, under
 /// `.homecloud/send/`, removed again however the run ends. Its exit code is tar's, as in the script; a signal of the
-/// trap at a safe point ends it with 1 and nothing more said.
+/// trap ends the tool that runs, and at the next safe point the run ends with 1 and nothing more said, the copy
+/// removed and every guard let go.
 fn backup(held: &safety::Held) -> u8 {
     if !sys::at(DOCS).is_dir() {
         eprintln!("homecloud-link: the tablet has no documents folder");
@@ -121,7 +122,10 @@ fn backup(held: &safety::Held) -> u8 {
         let ok = no_wifi(&sys::at(CONF), &part);
         if !ok {
             let _ = std::fs::remove_file(&part);
-            return 4;
+            return match held.go_on() {
+                Ok(()) => 4,
+                Err(r) => r.report(),
+            };
         }
         args.push(".homecloud/send/xochitl.conf".as_ref());
     }
@@ -131,7 +135,7 @@ fn backup(held: &safety::Held) -> u8 {
             &args,
             tool::With {
                 dir: Some(&home),
-                part: copied.then_some(part.as_path()),
+                held: true,
                 ..Default::default()
             },
         ),
@@ -140,7 +144,11 @@ fn backup(held: &safety::Held) -> u8 {
     if copied {
         let _ = std::fs::remove_file(&part);
     }
-    code
+    // a signal while tar ran: the safe point after it, where the script's trap would have run
+    match held.go_on() {
+        Ok(()) => code,
+        Err(r) => r.report(),
+    }
 }
 
 /// `mkdir -p` and `chmod 700` of the folder the copy goes in.
@@ -155,8 +163,8 @@ fn send_folder(send: &Path) -> std::io::Result<()> {
 }
 
 /// The settings without their Wi-Fi section into `part`, by the tablet's awk and the script's program; `part` is
-/// made for its owner alone (umask 077) or, when a cut-off run left one, written over in place. While awk runs a
-/// signal removes `part`.
+/// made for its owner alone (umask 077) or, when a cut-off run left one, written over in place. A signal while awk
+/// runs ends it, and the caller removes `part`.
 fn no_wifi(conf: &Path, part: &Path) -> bool {
     let mut open = std::fs::OpenOptions::new();
     open.write(true).create(true).truncate(true);
@@ -174,7 +182,7 @@ fn no_wifi(conf: &Path, part: &Path) -> bool {
     };
     let with = tool::With {
         out: Some(file),
-        part: Some(part),
+        held: true,
         ..Default::default()
     };
     tool::stream("awk", &[NO_WIFI.as_ref(), conf.as_os_str()], with) == 0
