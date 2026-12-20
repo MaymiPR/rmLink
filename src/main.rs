@@ -54,7 +54,18 @@ fn self_test() -> Result<String, String> {
     ))
 }
 
+/// One line to the output. The server may have gone (a dropped link closes the output): then the program ends at
+/// once with exit code 1, as on TERM, and writes nothing more.
+fn say(line: &str) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+        std::process::exit(1);
+    }
+}
+
 fn main() -> ExitCode {
+    sys::end_with_parent();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if !matches!(
         args.first().map(String::as_str),
@@ -73,7 +84,7 @@ fn main() -> ExitCode {
     {
         ["self-test"] => match self_test() {
             Ok(line) => {
-                println!("{line}");
+                say(&line);
                 ExitCode::SUCCESS
             }
             Err(e) => {
@@ -82,15 +93,15 @@ fn main() -> ExitCode {
             }
         },
         ["facts"] => {
-            println!("{}", facts::line(sys::now()));
+            say(&facts::line(sys::now()));
             ExitCode::SUCCESS
         }
         ["version"] => {
-            println!("{}", env!("CARGO_PKG_VERSION"));
+            say(env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
         ["help" | "--help" | "-h"] => {
-            println!("{USAGE}");
+            say(USAGE);
             ExitCode::SUCCESS
         }
         _ => {

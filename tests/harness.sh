@@ -96,5 +96,22 @@ fresh
 same "a word that is not the link's" 'fa$cts'
 same "an action that is not the link's" nothing-here
 
+# a closed output (the server gone): the program ends with exit code 1 and says nothing, never a panic. The reader
+# of the pipe is gone before the program starts.
+{
+    sleep 1
+    c=0
+    RMLINK_TEST_ROOT="$root" "$agent" facts 2>"$root/said" || c=$?
+    echo "$c" >"$root/code"
+} | true
+code=$(cat "$root/code")
+said=$(cat "$root/said")
+if [ "$code" = 1 ] && [ -z "$said" ]; then
+    echo "same: a closed output ends it quietly with 1"
+else
+    echo "DIFFERENT: a closed output: exit $code, said: $said"
+    failed=1
+fi
+
 rm -rf "$root"
 exit "$failed"

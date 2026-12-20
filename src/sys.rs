@@ -6,6 +6,10 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+// a release build is never a harness build: the profile the tablets get cannot be built with the feature
+#[cfg(all(feature = "harness", not(debug_assertions)))]
+compile_error!("the harness feature is for the test build only, never a release build");
+
 /// Whether this is a harness build, which `self-test` says so that one is never installed.
 pub const HARNESS: bool = cfg!(feature = "harness");
 
@@ -56,4 +60,19 @@ pub fn run(tool: &str, args: &[&OsStr]) -> String {
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default()
+}
+
+/// The program ends with the link's script that runs it: TERM when the script is gone, even when it was killed with
+/// no trap of its own (SIGKILL, its session torn down). A script already gone before this call ends it at once.
+pub fn end_with_parent() {
+    #[cfg(target_os = "linux")]
+    // SAFETY: prctl with PR_SET_PDEATHSIG takes a signal number and changes nothing but this process's own setting;
+    // getppid and raise have no preconditions
+    unsafe {
+        let parent = libc::getppid();
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+        if libc::getppid() != parent {
+            libc::raise(libc::SIGTERM);
+        }
+    }
 }

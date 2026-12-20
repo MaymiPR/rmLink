@@ -24,6 +24,8 @@ build() { # rust target, gcc prefix, file suffix
         *"statically linked"* | *"static-pie linked"*) ;;
         *) echo "FAIL: $out is not statically linked"; exit 1 ;;
     esac
+    # a build with the harness feature reads its paths from RMLINK_TEST_ROOT: never one for a tablet
+    if grep -q RMLINK_TEST_ROOT "$out"; then echo "FAIL: $out is a harness build"; exit 1; fi
 }
 build aarch64-unknown-linux-musl aarch64-linux-gnu aarch64
 build armv7-unknown-linux-musleabihf arm-linux-gnueabihf armv7

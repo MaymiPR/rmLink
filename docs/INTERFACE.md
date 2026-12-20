@@ -9,6 +9,9 @@ and fields; a reader ignores what it does not know.
 lock when the action writes, and checked this program's sha256. Each line for the server starts with
 `homecloud-link`, as the script's own lines do.
 
+It ends with the script that runs it: the kernel sends it TERM when the script is gone. A closed output (the
+server gone) ends it with exit code 1, and it writes nothing more.
+
 ## Exit codes
 
 | Code | Meaning |

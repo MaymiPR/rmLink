@@ -12,5 +12,9 @@ All notable changes to this project are documented here. The format follows
   release workflow.
 - `self-test`, which prints the version and the sha256 of the program's own file, and `facts`, the battery, clock,
   free room and interface starts line of the link's script.
+- The program ends when the link's script that runs it is gone (TERM on its parent's death), and ends quietly with
+  exit code 1 when its output is closed.
+- A release build cannot have the harness feature: it does not compile, and the build script refuses a program that
+  holds the test folder's variable.
 - The equivalence harness: CI runs rmfakecloud-rs's `tablet/link.sh`, at the commit and sha256 `tests/link.sh.pin`
   names, and rmlink side by side under BusyBox and compares each line and exit code.
