@@ -226,6 +226,12 @@ impl Held {
         }
     }
 
+    /// `reset` without a stop, as the script's arms call it while the interface runs (`proxy`, `rs-proxy`): the
+    /// failed state and start counter cleared, the start noted.
+    pub fn reset(&self) {
+        reset();
+    }
+
     /// The interface starts in the last 10 minutes (`recent`): the more of the link's own notes and the journal's
     /// starts of the interface's unit.
     pub fn recent(&self) -> usize {
