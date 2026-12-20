@@ -4,7 +4,7 @@
 
 mod actions;
 mod facts;
-// the guards slices 5 to 9 call; slice 4 fills them in and uses them first
+// the guards every write goes through; slices 5 to 9 call the parts `restart` does not use yet
 #[allow(dead_code)]
 mod safety;
 mod state;
@@ -59,22 +59,31 @@ fn self_test() -> Result<String, String> {
 }
 
 /// One line to the output. The server may have gone (a dropped link closes the output): then the program ends at
-/// once with exit code 1, as on TERM, and writes nothing more.
+/// once with exit code 1, as on TERM, and writes nothing more; while a guard of [`safety`] is up it notes the cut
+/// instead, and the action ends at its next safe point, its guards let go.
 pub fn say(line: &str) {
     use std::io::Write;
     let mut out = std::io::stdout().lock();
     if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+        if safety::guarding() {
+            sys::set_cut();
+            return;
+        }
         std::process::exit(1);
     }
 }
 
 /// Bytes to the output as they are (a file, an archive, a file name that is not UTF-8), with the rule of [`say`]: a
-/// closed output ends the program at once with exit code 1.
+/// closed output ends the program at once with exit code 1, or, while a guard is up, is noted as a cut.
 #[allow(dead_code)]
 pub fn say_bytes(bytes: &[u8]) {
     use std::io::Write;
     let mut out = std::io::stdout().lock();
     if out.write_all(bytes).and_then(|()| out.flush()).is_err() {
+        if safety::guarding() {
+            sys::set_cut();
+            return;
+        }
         std::process::exit(1);
     }
 }
