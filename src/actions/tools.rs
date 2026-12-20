@@ -287,12 +287,7 @@ fn proxy(held: &Held, arg: &str) -> Done {
         ));
     }
     // the script's trap (`exit 1`) comes between its commands, as in `tripletap`
-    held.steady()?;
-    held.go_on()?;
-    held.guard()?;
-    held.go_on()?;
-    held.reset();
-    held.go_on()?;
+    prelude(held)?;
     let (said, code) = said_all(
         installer.as_os_str(),
         &[OsStr::new("install"), OsStr::new(arg)],
@@ -319,6 +314,19 @@ fn proxy(held: &Held, arg: &str) -> Done {
         "homecloud-link proxy installed {}{crashed}",
         held.loaded().as_str()
     ))
+}
+
+/// What `proxy` and `rs-proxy` do before their tool's own install, in one place so the two cannot drift apart:
+/// `steady` first (an interface failing by itself refuses with 3 before anything is reset), then the guard, then
+/// the start counter reset while the interface runs, with the script's trap points between them.
+fn prelude(held: &Held) -> Result<(), Stop> {
+    held.steady()?;
+    held.go_on()?;
+    held.guard()?;
+    held.go_on()?;
+    held.reset();
+    held.go_on()?;
+    Ok(())
 }
 
 /// `rs_proxy`: rmfakecloud-proxy-rs is on the tablet, by its own files.
@@ -394,12 +402,7 @@ fn rs_proxy(held: &Held, want: &str) -> Done {
     if upstream(&before).is_err() {
         before.clear();
     }
-    held.steady()?;
-    held.go_on()?;
-    held.guard()?;
-    held.go_on()?;
-    held.reset();
-    held.go_on()?;
+    prelude(held)?;
     let (said, code) = rs_install(want);
     held.go_on()?;
     let mut said = String::from_utf8_lossy(trimmed(&said)).into_owned();
