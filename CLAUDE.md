@@ -1,0 +1,46 @@
+# CLAUDE.md: instructions for working in rmLink
+
+The tablet side of rmfakecloud-rs's link to a reMarkable: one small static Rust program that does the actions the
+link's shell script hands it, for the Paper Pro family and reMarkable 1 and 2. The script checks it by its sha256
+before every run and keeps the actions that repair the link, so a broken program never locks the tablet out.
+
+Read this page first, then [CONTRIBUTING.md](CONTRIBUTING.md). The plan this repository follows, slice by slice, is
+the maintainer's `rust-tablet-agent-plan.md` (outside the repository).
+
+## The check
+
+```text
+scripts/check.sh   lint, clippy (zero warnings), unit tests; the tablet build where the tools exist, else CI
+scripts/build.sh   the static aarch64 and armv7 binaries into dist/, with SHA256SUMS (CI runs it)
+```
+
+## Where things are
+
+- `src/main.rs`: the actions and their words.
+- `docs/INTERFACE.md`: every action, its words, its last line and exit code; the contract with the server.
+
+## Rules
+
+- Work on a branch and merge through a pull request with squash auto-merge once Lint and CI pass.
+- Tests run on a computer without a tablet; anything that touches the tablet is behind `cfg(target_os = "linux")`.
+- Nothing is installed on the maintainer's computer to build for the tablet: CI builds the binaries.
+- Every action prints exactly the line and exit code `tablet/link.sh` in rmfakecloud-rs prints for it; an action
+  moves here only with a harness test that proves it against the shell, and the shell arm is deleted in the server
+  pull request that pins the release.
+- The shell script keeps, for good: the key and word checks, `status`, `proof`, `unlink`, the key actions,
+  `dispatcher-put`, the agent's install and roll back, Restore with its journal, the trial, and the clean-up of a
+  cut-off run. They are never ported here.
+- Files on disk that the shell also reads or writes (the lock, the start notes, the masks' owner, the trial folder,
+  the Restore journal) keep exactly the shell's format.
+- Before the maintainer tags a release, a pull request renames `## [Unreleased]` in CHANGELOG.md to
+  `## [x.y.z] - YYYY-MM-DD`: the release workflow takes the release notes from that section.
+
+## Never
+
+- Never write a host name, address, device id, account name or token of a real installation into a tracked file, a
+  commit message, an issue or a log excerpt. Examples use `example.com` and `CHANGE_ME`.
+- Never push a tag: releases are the maintainer's.
+- Never touch the tablet's bootloader, partitions, A/B slots or firmware, except through the tablet's own tools in
+  the OS actions, on the owner's own press, as `tablet/link.sh` does today.
+- Never listen on a network port, edit `authorized_keys`, Dropbear or its host key, or run from a systemd unit
+  without the link's script around it.
