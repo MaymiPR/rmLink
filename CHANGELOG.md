@@ -21,5 +21,8 @@ All notable changes to this project are documented here. The format follows
   the machine that built them, so a server can pin rmLink by commit and sha256 and build it again to check.
 - A release build cannot have the harness feature: it does not compile, and the build script refuses a program that
   holds the test folder's variable.
+- `backup-size` and `files-get`, data the link sends out with no lock, made by the tablet's own `du`, `df` and `cat`
+  with the script's arguments, so the bytes are the same; the harness compares them whole, cut-off runs included,
+  with the script's quirks kept.
 - The equivalence harness: CI runs rmfakecloud-rs's `tablet/link.sh`, at the commit and sha256 `tests/link.sh.pin`
   names, and rmlink side by side under BusyBox and compares each line and exit code.
